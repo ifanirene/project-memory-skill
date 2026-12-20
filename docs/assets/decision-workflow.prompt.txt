@@ -13,7 +13,7 @@ Middle heading "Private review" with caption "Compare choices and exceptions"
 Right heading "Next decision" with caption "Recall a relevant case"
 Bottom return arrow label "Record what changed"
 
-Final revision using the initial illustration as reference
+Second illustration using the initial illustration as reference
 
 Use case: infographic-diagram
 Edit this illustrated banner for a research software README. Keep the same extra-wide 2.2:1 layout, mid-century handbook precision, textured warm ivory paper and screenprinted ink colors, legible type, card file, notebook, magnifier, arrows and complete margins. Reframe all THREE stations so the central idea is the accumulation and reuse of personal judgment. Replace ALL existing lettering, never leave any of the old labels.
@@ -25,3 +25,16 @@ Left heading "Past decisions" and caption "Keep the choice and why"
 Center heading "Working principles" and caption "Find the pattern and its limits"
 Right heading "New decisions" and caption "Apply personal judgment"
 Centered label on the bottom return arrow "Learn from the outcome"
+
+Final illustration using the second illustration as reference
+
+Recompose this beautiful illustrated software workflow into TWO parallel tracks of EQUAL importance that BOTH inform the next task. Keep the original very wide handbook look, aspect about 2.15:1, ivory paper, crisp near-black sans serif typography, navy ink contours, teal, ochre and burnt-orange screenprinted textures. This is an original editorial infographic. Completely replace the arrangement and all lettering.
+Use a two-row layout on the left two thirds. Give each row a concise illustration on the left, followed by a large, bold left-aligned heading and two lines of smaller left-aligned copy, vertically centered next to the illustration. Visually align the two headings. In the upper row show a teal open project notebook with a small simple line chart, a page with check marks, a pencil and folder. In the lower row show the same size ochre file box with several index cards, a tiny padlock on its front, and a prominent decision fork with a teal star on the top card. Above and below should have equal visual weight. The rows should have clear white space, no enclosing rectangles. Draw a dark ink arrow from the right end of EACH row converging toward ONE new task on the right third. The single right station shows a magnifying glass checking the same starred fork on a new folded map, with a bold heading below it and one small caption. Across the very bottom, below both rows, one long gently curving burnt-orange feedback arrow leads left from the new task with a clear arrowhead at the left. In a gap at the center of this line place the return label. No crossing arrows, no title or legend, no numbers, no other words anywhere.
+Use EXACTLY the following copy. Make it easy to read when displayed at 850 pixels wide. Spell judgment with no e after the g.
+Upper row heading "Project records"
+Upper row lines "What did we find?" and "Keep the evidence and limits"
+Lower row heading "Personal judgment"
+Lower row lines "Why did we choose it?" and "Build principles from decisions"
+Right heading "Next task"
+Right caption "Use both to decide"
+Bottom arrow label "Learn from the outcome"

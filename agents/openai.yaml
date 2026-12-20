@@ -1,4 +1,4 @@
 interface:
   display_name: "Project Memory"
-  short_description: "Reuse personal judgment and preserve project evidence"
-  default_prompt: "Use $project-memory to recover the reasoning behind a project decision, identify a working principle and its limits, and show how it could guide the next choice."
+  short_description: "Keep project records and reuse personal judgment"
+  default_prompt: "Use $project-memory to trace a project result to its evidence, explain the decision behind it, and show when that reasoning could guide a new choice."

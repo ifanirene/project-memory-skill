@@ -1,43 +1,48 @@
 # Project Memory
 
-**Carry your judgment from one project to the next.**
+**Pick up where you left off. Carry your judgment into the next project.**
 
-Project Memory is a skill for coding agents. It helps you build a private library of **working principles** from the choices you make, the reasons you give, and the times you change your mind. When a similar decision comes up in another project, your agent can bring back the reasoning and the exceptions.
+Project Memory is a skill for coding agents that helps you keep two kinds of knowledge.
 
-The project record keeps each decision connected to its original evidence.
+- **Project records** tell you what you found, which result is current, how you produced it, and what still needs checking.
+- **Personal judgment** accumulates across projects. A private library turns the reasons behind your choices into working principles you can apply, question, and refine.
 
-![Past decisions preserve what you chose and why. Private review turns transferable reasoning into working principles with limits. Applying a principle to a new decision produces an outcome to learn from.](docs/assets/decision-workflow.png)
+![Project records preserve findings, evidence and limits. Personal judgment turns decisions into working principles. Both inform the next task, and its outcome feeds back into memory.](docs/assets/decision-workflow.png)
 
-## How two different choices can teach the same principle
+## One decision, two kinds of memory
 
-Imagine you stop tuning a model because even the best plausible improvement would miss the latency budget. On another project, you ask for one more test because the uncertainty spans the release threshold.
+Imagine you stop tuning a model. Its fastest reliable run took 140 ms, the release budget was 100 ms, and the remaining change could save at most 10 ms.
 
-What should your agent remember from those apparently opposite choices?
+**What should a teammate find six months later?** The project index points to the current benchmark. Its note explains why tuning stopped, links to the measured runs, and identifies the estimate behind that 10 ms limit. A new implementation or a different budget would reopen the question.
 
-> **Before spending more effort, name a plausible result that would change your next action.** If you cannot name one, consider stopping. Required checks still apply.
+**What should your agent learn for another project?** Elsewhere, you asked for one more test because the plausible results fell on both sides of the release threshold. The two choices point to the same working principle.
 
-Now you are reviewing a paper. *“Should we search for more studies?”* The agent can recall the principle, identify the missing comparison that could reverse your conclusion, and suggest a focused search. If the assignment requires a systematic review, its coverage requirements still govern the search.
+> Before spending more effort, name a plausible result that would change your next action. If you cannot name one, consider stopping. Required checks still apply.
 
-**The outcome matters.** A useful project note might say, *“The focused search found a counterexample, so we narrowed the claim.”* If the search missed an important class of studies, that failure belongs in the next review too.
+Now you are reviewing a paper. *Should we search for more studies?* The agent can use that principle to identify a missing comparison that could reverse your conclusion. If the assignment requires a systematic review, its coverage requirements still govern the search.
 
-## How personal judgment accumulates
+## Keep project records useful
 
-| Step | What the agent does | What keeps it useful |
-| --- | --- | --- |
-| **Capture decisions** · daily | Review completed conversations and changed notes in small batches. Keep the choice, alternative, reason and accepted cost. | A parameter stays with its run unless the choice reveals a tradeoff. Unstated motives stay unknown. |
-| **Distill principles** · weekly | Group decisions by the question they answer. Try the reasoning on a different task and look for a case where the opposite action makes sense. | One clear judgment can support a tentative principle. A narrow exception can stay a case. Repetition alone proves little. |
-| **Reuse judgment** · before deciding | Start with the current request and evidence. When prior judgment could change the next step, retrieve up to three principles and one reviewed case. | Weak matches can return nothing. Settled reruns and exports skip the lookup. |
-| **Learn from use** · after acting | Write one sentence in the existing project note when guidance changed the choice, failed, or needed correction. | A correction brings the earlier decision back for review. Agent compliance never counts as your endorsement. |
+The [project layout](references/repo_structure.md) adapts [Noble’s guide to organizing computational biology projects](https://doi.org/10.1371/journal.pcbi.1000424). Follow one path from a question to its evidence.
 
-You approve the exact changes to existing principles and their interpretation. The first successful weekly review each month can raise deeper priorities for discussion. Only your explicit response counts.
+| Record | What it lets you recover |
+| --- | --- |
+| **Project index** | The active question, current result, and where to find related variants. |
+| **Workstream note** | The answer, evidence, rejected alternatives, limits and next decision. Update it in place. |
+| **[Run manifest](references/analysis_manifest.md)** | The code, inputs, parameters, environment and outputs behind a key run. File checks flag missing or changed evidence. |
 
-## Keep project records easy to resume
+[Weekly upkeep](references/scheduled_loops.md) checks two things separately. Can a reader find the current answer? Can repeated material be removed safely? Each project preserves the original, citations and exceptions when trimming. A clear, unchanged note needs no rewrite.
 
-The [project index](references/repo_structure.md) leads to one current note per question. The note explains the answer, its limits and the next decision. [Run manifests](references/analysis_manifest.md) preserve how key results were produced.
+## Build and reuse personal judgment
 
-[Weekly project upkeep](references/scheduled_loops.md) checks whether the answer is easy to find and whether the note repeats itself. When trimming, preserve the original, evidence and exceptions. An unchanged note can stay as it is. The layout adapts [Noble’s guide to organizing computational biology projects](https://doi.org/10.1371/journal.pcbi.1000424).
+1. **Capture decisions.** Daily review reads completed conversations and changed notes in small batches. Keep the choice, alternative, reason and accepted cost. Leave routine parameters with the run.
+2. **Distill principles.** Weekly review groups choices by the decision they would change. Try the reasoning on a different task and look for a case where the opposite action makes sense. One clear judgment can support a tentative principle. A narrow exception can stay a case.
+3. **Recall selectively.** When an earlier judgment could change an open choice, ask about that choice. The agent can retrieve up to three principles and one reviewed case. Weak matches can return nothing. Settled reruns and exports skip the lookup.
+4. **Learn from outcomes.** If guidance changes the work or fails, record the result in the existing note. For example, *“The focused search found a counterexample, so we narrowed the claim.”* A correction brings the earlier decision back for review.
 
-## Try it on a real decision
+You approve exact changes to existing principles and their interpretation. The first successful weekly review each month can raise deeper priorities for discussion. Agent behavior and silence never count as your endorsement.
+
+## Try it on one project
 
 Install the **0.3.0 workflow from `main`** with Git and Python 3.10+ on macOS or Linux.
 
@@ -48,9 +53,9 @@ python3 project-memory-skill/scripts/install.py
 
 The installer preserves existing copies. It uses `$CODEX_HOME/skills/project-memory` or `~/.codex/skills/project-memory`. For Claude Code, add `--dest "$HOME/.claude/skills/project-memory"` to the install command. See [setup and upgrades](docs/agent-setup.md#install-the-complete-skill).
 
-On your next turn, ask your agent to start with one choice.
+On your next turn, give your agent one real question.
 
-> Use Project Memory to find a decision I made in this project. What did I choose, what did I give up, and why? Show me where that reasoning would help in a different project and where it would fail.
+> Use Project Memory to show me our current result and trace it to the run that produced it. What decision shaped it? Where would that reasoning help in another project, and where would it fail?
 
 Project notes work on their own. Add [private memory](references/personal_memory_workflows.md) and schedules separately. You choose which sources the agent can read. Your configured model may process selected material even when you store it locally. Keep personal evidence outside public repositories.
 

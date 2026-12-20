@@ -1,6 +1,6 @@
 ---
 name: project-memory
-description: Build and reuse personal judgment across projects. Review decisions, distill working principles and retrieve relevant cases for open choices. Maintain project notes, lessons, analysis provenance and scheduled reviews.
+description: Maintain project records and reuse personal judgment across projects. Organize notes, lessons and analysis provenance. Review decisions, distill working principles, retrieve relevant cases and run scheduled upkeep.
 metadata:
   version: "0.3.0"
 ---

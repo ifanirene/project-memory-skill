@@ -1,6 +1,6 @@
 # Set up Project Memory with your agent
 
-Start with one real decision. Help the user recover what they chose, why, and what evidence could change their mind. Show how the same judgment could guide another project and where it would fail. Keep the evidence in the owning project. Set up a private library of working principles and scheduled reviews only when requested.
+Start with one real project question. Trace the current answer to the evidence and run that produced it. Recover the decision that shaped the work, its alternatives, and its limits. Show where that judgment could help in a different project and where it would fail. Keep project records in the owning repository. Set up a private library of working principles and scheduled reviews only when requested.
 
 ## Install the complete skill
 
