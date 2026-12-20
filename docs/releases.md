@@ -17,8 +17,9 @@ history rewrite.
 | `v0.1.0` | Earlier archived baseline |
 | `codex/archive-v0.1.0` | Preserved branch at the same baseline |
 | `v0.2.0` | First release with an installer and explicit package version |
-| `v0.2.1` | Privacy cleanup and publication checks; current release |
-| `main` | Current development source; use a tag for a repeatable install |
+| `v0.2.1` | Privacy cleanup and publication checks |
+| `v0.3.0` | Current release with project record maintenance and reusable personal judgment |
+| `main` | Current development source. Use a tag for a repeatable install. |
 
 For future releases:
 

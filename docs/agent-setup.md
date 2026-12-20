@@ -6,10 +6,10 @@ Start with one real project question. Trace the current answer to the evidence a
 
 Use an agent that can read and edit local files and run Python 3.10 or later. The Python helpers use the standard library, and collection and file locking require a POSIX host such as macOS or Linux. Dialogue intake reads local Codex and Claude Code session files; do not assume access to cloud-only history.
 
-For a new installation of the 0.3.0 workflow, clone `main` as shown below. Check for an existing installation first. For a repeatable checkout, record the commit with `git rev-parse HEAD` from the clone. The earlier `v0.2.1` release predates this workflow.
+Check for an existing installation first. For a new installation, use the pinned v0.3.0 release below. The main branch tracks ongoing development.
 
 ```sh
-git clone --depth 1 --branch main https://github.com/ifanirene/project-memory-skill.git /path/to/project-memory-skill
+git clone --depth 1 --branch v0.3.0 https://github.com/ifanirene/project-memory-skill.git /path/to/project-memory-skill
 python3 /path/to/project-memory-skill/scripts/install.py
 ```
 

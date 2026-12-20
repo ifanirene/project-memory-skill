@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.3.0 — Unreleased
+## 0.3.0 — 2026-12-20
 
 - Review completed decisions from current, archived and compressed histories. Resume long notes by section. Keep incomplete sources visible.
 - Compare choices across projects and screen corrections by event ID and version. Separate operational feedback from human support. Look up a relevant reviewed case before an open decision.
