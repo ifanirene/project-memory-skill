@@ -1,11 +1,13 @@
 ---
 name: project-memory
-description: Maintain resumable project notes, decision history, lessons and analysis provenance. Run configured project maintenance or private decision review. Retrieve past judgments for consequential choices.
+description: Build and reuse personal judgment across projects. Review decisions, distill working principles and retrieve relevant cases for open choices. Maintain project notes, lessons, analysis provenance and scheduled reviews.
 metadata:
   version: "0.3.0"
 ---
 
 # Project Memory
+
+Keep project evidence easy to find. When private memory is enabled, help the user carry the reasoning behind past choices into new decisions and learn from the outcome.
 
 Help the next contributor answer four questions. What do we know, why do we trust it, what limits it, and what would change the next decision? Use the project's existing names and structure.
 

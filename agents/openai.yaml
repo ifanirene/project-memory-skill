@@ -1,4 +1,4 @@
 interface:
   display_name: "Project Memory"
-  short_description: "Build durable analysis memory and provenance"
-  default_prompt: "Use $project-memory to set up or repair this repository's analysis memory, selective manifests, structure, and maintenance contract."
+  short_description: "Reuse personal judgment and preserve project evidence"
+  default_prompt: "Use $project-memory to recover the reasoning behind a project decision, identify a working principle and its limits, and show how it could guide the next choice."

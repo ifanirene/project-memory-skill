@@ -1,3 +1,5 @@
+Initial illustration
+
 Use case: infographic-diagram
 Asset type: a wide editorial illustration for the top of an open-source research software README. Landscape, approximately 2.2:1. Show how the reasoning behind a project decision can return to help with the next one.
 Composition: Three evenly weighted illustrated stations on a single horizontal line with two short dark ink arrows pointing right, one between each pair. Beneath each drawing is its bold heading and a single line of smaller copy. Below the captions, one elegant continuous curved rust-colored return arrow runs from the RIGHT station back toward the LEFT, arrowhead on the left pointing into the notebook station. Center its label in a gap in the return line. Maintain generous outer margins with everything fully inside the image. Use few, bold shapes, clear at 800px wide.
@@ -10,3 +12,16 @@ Left heading "Project notes" with caption "Keep the answer and evidence"
 Middle heading "Private review" with caption "Compare choices and exceptions"
 Right heading "Next decision" with caption "Recall a relevant case"
 Bottom return arrow label "Record what changed"
+
+Final revision using the initial illustration as reference
+
+Use case: infographic-diagram
+Edit this illustrated banner for a research software README. Keep the same extra-wide 2.2:1 layout, mid-century handbook precision, textured warm ivory paper and screenprinted ink colors, legible type, card file, notebook, magnifier, arrows and complete margins. Reframe all THREE stations so the central idea is the accumulation and reuse of personal judgment. Replace ALL existing lettering, never leave any of the old labels.
+Left: build up the teal open notebook into a small layered stack of project notebooks with different colored bookmarks. On the top open notebook, draw an ink fork with one alternative circled in teal and another crossed out, a pencil nearby. These are many individual choices, each made for a reason.
+Center: make the private ochre card file and its little padlock the visual focus. A collection of cards contains several small, different forked paths. One slightly taller cream card with a teal star and a distinctive branching path in teal and burnt orange stands out above the others. This one starred card is the reusable working principle.
+Right: under the navy magnifying glass over a fresh folded map, show the SAME little teal star at the branching path, where one way is highlighted. The principle is being used in a new situation. Keep the short dark arrows left-to-right and the lower rust return arrow pointing from the right back into the notebook on the left. Retain the comfortable open spacing and bold dark sans serif text of the original.
+Exact text only, once each, with 3 aligned bold headings and smaller captions beneath. No other words, symbols of text, or numbers.
+Left heading "Past decisions" and caption "Keep the choice and why"
+Center heading "Working principles" and caption "Find the pattern and its limits"
+Right heading "New decisions" and caption "Apply personal judgment"
+Centered label on the bottom return arrow "Learn from the outcome"

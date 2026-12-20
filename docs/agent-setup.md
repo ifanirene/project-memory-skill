@@ -1,6 +1,6 @@
 # Set up Project Memory with your agent
 
-This guide is for the agent helping a user adopt the skill. Start with one existing repository and make one real workstream easy to resume. Project documentation, private personal memory, and scheduled upkeep are separate choices.
+Start with one real decision. Help the user recover what they chose, why, and what evidence could change their mind. Show how the same judgment could guide another project and where it would fail. Keep the evidence in the owning project. Set up a private library of working principles and scheduled reviews only when requested.
 
 ## Install the complete skill
 
