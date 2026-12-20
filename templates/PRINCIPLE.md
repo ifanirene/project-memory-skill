@@ -16,13 +16,13 @@ do not turn it into a compressed field card or pad it to a word count.
 
 One meaningful judgment can support a principle if its reusable reasoning and
 limits are clear. Keep a specific experimental arrangement as a case when no
-reusable idea is yet supported. Merge genuinely shared ideas while preserving
-their sources, cases, and different boundaries. Do not infer personal endorsement
+reusable idea is yet supported. Show the old text and the exact proposed change for any revision, merge or retirement.
+Obtain explicit approval first. Preserve each source, case and boundary. Do not infer personal endorsement
 from a borrowed idea or from agent compliance.
 
 Use an unused stable ID; keep the descriptive filename. Never renumber existing
-IDs when regrouping. For a merge, retain old IDs as aliases and keep sources and
-boundaries. Use status: retired for an entry that should leave task retrieval.
+IDs when regrouping. For an approved merge, keep retired IDs and link to the successor.
+Reserve aliases for unused historical names. Use status: retired for an entry that should leave task retrieval.
 ledger_ids refers to existing personal interpretations; event_ids adds relevant
 retained evidence beyond their support/counter lists. These are JSON lists. A
 borrowed-only entry leaves both empty and cites its source in section 6.
@@ -31,7 +31,7 @@ After writing, run principle_library.py sync to generate INDEX.md. For a new or
 changed personal entry, save principle_library.py review output to a JSON file,
 inspect that evidence, then run sync --reviewed <ID> --review-packet <saved-review.json>.
 If evidence links or interpretations change, capture and inspect a new packet.
-The command stores evidence_digest; never copy or invent it.
+The publication register stores the reviewed evidence fingerprint. Never assign one in the document.
 The fingerprint records the evidence reviewed, not endorsement or re-verification.
 Use a plain English title and one self-contained summary sentence. The index
 does not separate personal and borrowed sources. Check meaning first, then apply

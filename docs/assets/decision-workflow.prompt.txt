@@ -1,0 +1,12 @@
+Use case: infographic-diagram
+Asset type: a wide editorial illustration for the top of an open-source research software README. Landscape, approximately 2.2:1. Show how the reasoning behind a project decision can return to help with the next one.
+Composition: Three evenly weighted illustrated stations on a single horizontal line with two short dark ink arrows pointing right, one between each pair. Beneath each drawing is its bold heading and a single line of smaller copy. Below the captions, one elegant continuous curved rust-colored return arrow runs from the RIGHT station back toward the LEFT, arrowhead on the left pointing into the notebook station. Center its label in a gap in the return line. Maintain generous outer margins with everything fully inside the image. Use few, bold shapes, clear at 800px wide.
+Left illustration: an open turquoise clothbound research notebook with one simple ink scatterplot, an ochre bookmark and a pencil, conveying evidence preserved in place.
+Middle illustration: a small ochre card file with two index cards held up side by side for comparison. One bears a small teal branching path, the other a contrasting rust alternate fork. Include a small integrated padlock insignia on the file for privacy.
+Right illustration: a navy hand lens over a single fork in a path on folded paper, one path highlighted in teal at a decision point. Echo the same fork motif as on a card. No people.
+Style: Beautiful restrained mid-century scientific handbook plate. Precise dark navy pen contours with subtle screenprint grain and very light hatching, ocean teal, ochre and burnt orange spot inks on uninterrupted warm ivory. Confident, bespoke and legible. No framing panels, no drop shadows, no border, no giant title, no logos. Crisp highly readable near-black sans serif typography. Align all headings on one baseline. No words on objects, just schematic marks.
+Text verbatim, each string exactly once, no other text or numbers:
+Left heading "Project notes" with caption "Keep the answer and evidence"
+Middle heading "Private review" with caption "Compare choices and exceptions"
+Right heading "Next decision" with caption "Recall a relevant case"
+Bottom return arrow label "Record what changed"

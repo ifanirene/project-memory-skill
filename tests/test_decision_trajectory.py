@@ -1,7 +1,6 @@
 """History, correction links, and original-source loss remain visible."""
 from argparse import Namespace
 from copy import deepcopy
-import json
 from pathlib import Path
 import sys
 
@@ -10,6 +9,7 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 import decision_memory as dm
 from decision_history import validate_event_relations
+from approval_fixture import approve
 
 
 def state_fixture():
@@ -36,8 +36,10 @@ def state_fixture():
 def apply_review(tmp_path, state, updates, validate_only=False):
     dm.atomic_write_json(tmp_path / dm.LEDGER, state)
     path = tmp_path / "review.json"
-    dm.atomic_write_json(path, {"run_id": "revision-run", "state_digest": dm.digest(state),
-                               "principles": updates})
+    proposal = {"run_id": "revision-run", "state_digest": dm.digest(state), "principles": updates}
+    if any(x["id"] == y["id"] and x != y for x in updates for y in state["principles"]):
+        proposal = approve(tmp_path, proposal)
+    dm.atomic_write_json(path, proposal)
     dm.apply(Namespace(workspace=tmp_path, proposal=path, packet=None,
                        validate_only=validate_only))
     return dm.ledger(tmp_path)

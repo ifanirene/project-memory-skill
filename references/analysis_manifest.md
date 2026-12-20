@@ -117,19 +117,47 @@ optional. Pipelines may add fields but must not rename required fields.
 }
 ```
 
-Record resolved parameters, including defaults, rather than only the flags
-typed on the command line. Use SHA-256 for scripts and reasonably sized inputs.
-For very large inputs, record path, size, modification time, and a stable
-dataset identifier; add a content checksum when practical.
+Record all resolved parameters, including defaults. Use SHA-256 for scripts
+and reasonably sized inputs. For very large inputs, record path, size,
+modification time and a stable dataset identifier. Add a checksum when practical.
+For output identity, set the optional `outputs.sha256` map. Use exact
+`outputs.artifacts` paths as keys and the files' SHA-256 hex digests as values.
 
 Write the manifest only after the run succeeds and validation is known. Write
 atomically so a partial run cannot look complete. Validate it with
 `scripts/validate_analysis_manifest.py`.
 
-`--repo <root>` discovers manifests under both `results/` and `output/`.
-Pass explicit manifest paths for other maintained roots. This validator checks
-schema only: `VALID` does not establish file existence, matching hashes,
-recoverable historical code, environment identity, or successful reproduction.
+## Bounded checks
+
+`--repo <root>` discovers manifests in `results/` and `output/`, including
+ignored files. Add one `--output-root <relative-directory>` per additional
+registered output root. The monitored bootstrap audit accepts the same roots.
+Both skip links and nested repositories. A skipped directory limits coverage.
+
+For scheduled inventory, `--known-issues <hub>/config/manifest-issues.json`
+groups identical historical failures by repository, path and content hash.
+It still validates each file and returns failure for any invalid record.
+Review changed or new errors with the generating pipeline's owner. A previous
+path absent from this scan remains unverified.
+
+To check specific current variants, run from the owning repository.
+
+```sh
+python "$skill_dir/scripts/validate_analysis_manifest.py" --scope . --verify-files path/to/analysis_manifest.json
+```
+
+`--scope` limits both the named manifests and their dependencies without scanning
+other variants. Use the worker's actual root even for a manifest that declares
+another working directory. Without either root flag, an explicit path uses the
+current Git root when invoked there, or the manifest's parent otherwise.
+The verifier checks paths before accessing files.
+It compares listed hashes up to `--hash-max-bytes` per file (default 50 MB).
+It can also read older per-path maps and file records with `path` and `sha256`.
+Ambiguous hashes, unlisted outputs, missing hashes, large files and out-of-scope
+dependencies stay `not_checked`. Missing local files and drift fail verification.
+
+`VALID` describes schema only. Keep file identity, historical reconstruction,
+environment recovery, numerical reproduction and scientific validity separate.
 
 ## Relationship to `NOTES.md`
 

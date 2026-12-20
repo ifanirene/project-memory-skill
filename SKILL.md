@@ -1,167 +1,46 @@
 ---
 name: project-memory
-description: Maintain project notes, provenance and lessons; preserve attributed decisions and distill personal judgment through configured memory loops.
+description: Maintain resumable project notes, decision history, lessons and analysis provenance. Run configured project maintenance or private decision review. Retrieve past judgments for consequential choices.
 metadata:
-  version: "0.2.1"
+  version: "0.3.0"
 ---
 
 # Project Memory
 
-Maintain a small documentation system that tells a future contributor what
-exists, what to trust, what to check, and where the current version lives.
-Use the repository's existing filenames, organization, and instructions.
+Help the next contributor answer four questions. What do we know, why do we trust it, what limits it, and what would change the next decision? Use the project's existing names and structure.
 
-Also preserve why consequential choices changed. Project continuity and personal
-judgment are different outcomes: a successful documentation audit does not prove
-that the system remembers the investigator's reasoning.
+## Ordinary work
+
+Read the request and the current project answer first. If an earlier correction, tradeoff or exception could change an open choice, use the configured [task lookup](references/personal_memory_workflows.md#task-use-and-feedback) before deciding. Skip that search for an exact export, settled rerun or cosmetic edit. Current instructions and evidence prevail. Past approvals never grant new permission.
+
+- The project guide owns local rules. The analysis index routes to current work, variants and status. Update the index when ownership, status or locations change.
+- Update the owning note in place. Lead with the current answer, its evidence, important limit and next choice. Preserve an earlier exception when it changes what someone should do. For a consequential decision, record who chose what, over which alternative, why, known cost, source, scope and any superseded choice. Mark unknowns. Skip routine execution narration.
+- Keep reusable project checks in the existing lessons file. Use a trigger, action and reason with `Default:`, `Check:`, `Trap:` or `Preference:`. Keep shared mechanics in pipeline docs. Do not start a parallel memory file.
+- For a substantive note change, maintain one current `## Cross-document review`. Record the decisions about index, lessons and external memory, including relevant no-change reasons. A local typo fix needs only local checks unless project rules say otherwise.
+- When guidance changes a substantive choice, record the ID, reason, changed action and observed outcome or remaining uncertainty in the owning note. Mention it in one short handoff sentence. Retrieval and agent compliance alone provide no evidence of benefit or human endorsement.
 
 ## Writing style
 
-Use ASD-STE100 style for `NOTES.md` and scheduled-job reports: simple words,
-active voice, consistent terms, and one main idea per sentence. Aim for no more
-than 20 words per instruction and 25 words per descriptive sentence. Preserve
-scientific terms, exact commands, numbers, attribution, and uncertainty. This
-is style guidance; do not claim formal compliance with the STE dictionary.
-
-Start notes with the current answer. Keep evidence, limits, and the next decision
-easy to find. Remove repeated summaries and dated task narration. Keep unique
-execution facts until a supported manifest owns them.
-
-For scheduled runs, keep the reader summary and narrative run log short. Use
-100–150 words for daily summaries and 200–300 for weekly summaries as defaults.
-If nothing changed, use a few lines. State the outcome, one useful finding when
-present, coverage gaps, and the next action. Preserve required coverage counts
-and meaningful validation failures. Put detailed receipts and inventories in
-linked artifacts; length limits never justify losing evidence or hiding errors.
-
-## Boundaries
-
-Allow `AGENTS.md` to evolve, but require explicit user permission before
-removing, weakening, or materially rewriting protected information:
-environment names, paths, versions, or activation commands; security rules;
-execution requirements; mandatory validation commands; infrastructure
-instructions; and user-authored approval requirements. An unattended cleanup
-run must defer such a change. General permission to clean up documentation is
-not sufficient.
-
-Preserve unrelated edits and established output locations. Audit findings, note
-length, and dated headings are review triggers, not automatic repair decisions.
-Never invent historical commands, hashes, results, or manifests to satisfy a
-validator. Keep private and cross-repo memory outside the repository; updating
-that memory requires authorization under the user's memory policy.
-
-## Document roles
-
-- Repo guide: rules and placement contract.
-- Analysis index: maintained branches, locations, and status.
-- Branch notes: current question, answer, evidence, variants, limitations, and
-  next decision, plus consequential choices and their attribution. Keep one parent
-  per direction unless a child has its own scope.
-- Analysis manifest: exact execution provenance for a meaningful analytical variant.
-- Lessons: reusable repo-facing heuristics. Use the existing lessons document;
-  do not introduce a parallel `memory.md`.
-- Pipeline docs: shared workflow mechanics when branch notes no longer suffice.
-
-Keep execution facts in manifests and scientific interpretation in notes.
-Preserve irreducible legacy provenance until a supported replacement exists.
-Index changes follow branch, status, or location changes; minor reruns and figure
-polish do not need new rows. Lessons use `Default:`, `Check:`, `Trap:`, or
-`Preference:` with a trigger, action, and reason.
-
-For an actual tradeoff, correction, rejected approach, or changed judgment,
-keep a compact decision record in the owning note: context; alternatives;
-choice; reason and accepted cost; who chose; source/date; scope; unresolved
-evidence; and what it supersedes. Distinguish direct user choice, agent proposal,
-accepted implementation, and scientific observation. Do not infer a personal
-preference from agent compliance or silence. Preserve decision-changing history
-during cleanup, including exceptions; do not create empty records for routine work.
-
-Local lessons and personal principles have different scopes. Keep concrete repo
-checks in lessons and broader reasoning in the principle library. Record material
-principle use in the owning note and briefly identify its ID, changed choice, and
-observed outcome in the task handoff. Retrieval alone is not evidence of benefit.
+Use short active sentences and consistent terms for notes and reports. Aim for 20 words per instruction and 25 per descriptive sentence. Preserve exact commands, attribution, scientific terms, thresholds, uncertainty and provenance. Avoid duplicate summaries. This adapts ASD-STE100 style without claiming formal compliance.
 
 ## Choose the operation
 
-- **Setup or structural drift repair:** read
-  [repo_modes.md](references/repo_modes.md). Inspect current docs and run
-  `scripts/bootstrap_repo_memory.py --repo <path> --mode monitored --audit-only`
-  for an established repo. New-repo mode scaffolds missing homes without inventing
-  scientific branches. Use `--yes` only for scaffolding already authorized by the
-  task. Inspect flagged equivalents before creating duplicate files. When code/output
-  ownership or analysis relationships are unclear, use the ownership-repair section
-  of [repo_structure.md](references/repo_structure.md).
-- **Note or lesson maintenance:** read the relevant index entry, branch note, and
-  matching lessons. For substantial narrative rewrites, read
-  [memory_quality.md](references/memory_quality.md); derive a brief and kill list
-  using `paper-narrative` when available. Preserve evidence and result-changing
-  history. A local typo correction needs only local context.
-- **Analytical variants or manifest repair:** read
-  [analysis_manifest.md](references/analysis_manifest.md). Use manifests for
-  provenance-sensitive runs, not source-identifiable presentation-only changes.
-  Validate new or changed manifests with
-  `scripts/validate_analysis_manifest.py --repo <path>`. For a new or changed
-  maintained result, also run its bounded `--verify-files` check on the specific
-  manifest. Inspect drift, missing files and unchecked dependencies; schema
-  validity alone does not establish fidelity. Preserve executed code (including
-  dirty changes), stable inputs, environment identity and output-to-method links.
-  State what cannot be recovered; never update historical hashes to today's files.
-  A change to script output
-  semantics requires a new script path/name. Prefer flat, meaningfully named
-  variant directories under the owning branch.
-- **Templates or placement rules:** read only the needed parts of
-  [doc_contract.md](references/doc_contract.md) or
-  [repo_structure.md](references/repo_structure.md). These are bundled references,
-  not extra documents to copy wholesale into every project.
-- **Authorized external-memory work:** read
-  [personal_memory_bridge.md](references/personal_memory_bridge.md) for promotion,
-  provenance, and mirror rules. Distill rather than copying raw dialog histories.
-- **Use working principles:** read the configured memory workspace's
-  `principles/INDEX.md`, then only the entries relevant to the current decision.
-  Retrieve selected IDs with `scripts/principle_library.py task-context --workspace
-  <root> --ids X01 X02`. It checks the current linked evidence before returning
-  complete documents. Select none when the library does not help.
-  For new or revised entries, follow the [principle format](templates/PRINCIPLE.md)
-  and the [library guidance](references/decision_memory.md#working-principle-library).
-- **Personal trajectory, missing axioms, or decision distillation:** also read
-  [decision_memory.md](references/decision_memory.md). Use the separate decision
-  collector and ledger; document-maintenance queue counts are not learning metrics.
-- **Scheduled collection or queue maintenance:** read
-  [scheduled_loops.md](references/scheduled_loops.md). The central collector reads
-  monitored repos and writes only its own state. Repo-local maintenance owns its
-  queue claims and closes them as resolved, deferred, or rejected. Keep scope
-  bounded; preserve the protected-information approval boundary.
-- **Install or reproduce personal memory:** use
-  [personal_memory_workflows.md](references/personal_memory_workflows.md) and
-  `scripts/principle_library.py setup`. The skill owns the procedure; generated
-  schedule prompts contain only paths and an operation. Rebuild the index from
-  authored documents; never repair a generated view by hand. Test a fresh workspace
-  when changing collection, review, or task retrieval behavior.
-- **A request to prove maintenance works:** read
-  [live_maintenance_test.md](references/live_maintenance_test.md). Distinguish a
-  production semantic-maintenance test from the reversible controller smoke check
-  in `scripts/smoke_test_project_memory.py`; the latter proves only mechanics.
-- **A change to personal collection, principle review, or task retrieval:** run
-  relevant regression checks and the bounded
-  [live personal-memory test](references/live_personal_memory_test.md). Trace real
-  dialogue through semantic distillation and a supported principle to an actual
-  task action. Do not report the full chain as working from fixture tests,
-  configuration readback, or retrieval alone. Fix defects in this shared skill.
+| Task | Read and do |
+| --- | --- |
+| New or established project | Follow [repo modes](references/repo_modes.md). For an established project, start with `scripts/bootstrap_repo_memory.py --repo ROOT --mode monitored --audit-only`. Inspect equivalent files first. Use `--yes` only for authorized scaffolding. |
+| Analysis or variant | Follow [analysis manifests](references/analysis_manifest.md). Write native provenance for meaningful, parameter-sensitive runs. Preserve code including dirty changes, inputs, environment and output links. Validate the schema and run the scoped file check on changed records. Presentation alone can reference the source analysis. New output semantics require a new script path. |
+| Consolidation | Read the index entry, note, related lessons and [memory quality](references/memory_quality.md). For substantial rewrites use the narrative brief and a list of repetitions to remove. Keep a verified preimage, pivotal evidence and irreducible run facts. Check an active choice, exception, limitation, links and diff. |
+| Placement | Consult the [document contract](references/doc_contract.md) or [ownership guide](references/repo_structure.md) for unclear relationships. |
+| Scheduled upkeep | Use [scheduled loops](references/scheduled_loops.md). Friday inventory reads maintained projects. Each worker reviews its own bounded packet and owns its claims, edits and closeout. |
+| Private memory | Follow [personal workflows](references/personal_memory_workflows.md) for setup, collection, reflection and retrieval. Use the [ledger contract](references/decision_memory.md) for evidence, [principle template](templates/PRINCIPLE.md) for new guidance and [bridge](references/personal_memory_bridge.md) for cross-project use. |
+| Workflow change or functional test | Run regression and fresh install checks. Follow [personal acceptance](references/live_personal_memory_test.md) or [maintenance acceptance](references/live_maintenance_test.md) as applicable. Separate mechanical checks from observed results. |
 
-## Completion
+## Boundaries
 
-Finish the authorized repair, check changed links and relevant validators, and
-report remaining evidence gaps. When a branch note changes substantively, include
-`## Cross-document review` with decisions about the index, lessons, and external
-memory, including deliberate no-change reasons. A typo-only correction needs no
-new review section unless the repository requires one. Review other layers for actual
-impact; do not rewrite them merely to make every file change.
+Preserve unrelated edits. Obtain explicit permission for the exact change before removing, weakening or materially rewriting protected guidance in `AGENTS.md`. This covers environments, paths, versions, interpreters, security, mandatory execution and validation, infrastructure, deployment, prohibitions and approvals. Defer protected changes during unattended work.
 
-No repo cleanup by itself demonstrates that external collection, scheduled jobs,
-or scientific results are correct. Report exactly which operation was executed
-and what its checks establish.
+Keep original decisions and provenance. Never invent historical facts or create a manifest for an execution that did not produce one. Never discard unique legacy facts to shorten a note. Keep raw conversations, credentials and generated outputs outside the collector.
 
-For personal-memory work, report source coverage, unavailable sources, backlog,
-attribution, independent decision episodes, counterexamples, and one concrete
-future decision the memory would change. Zero axioms can be correct; zero signals
-requires explaining what was reviewed and why it contains no personal judgment.
+A new bounded working principle can enter through validated review. **Show the current version and exact proposed change and obtain explicit approval before revising any existing principle or its ledger interpretation.** This includes edits, evidence interpretation, merges, status and retirement. Keep proposals outside the active library. Discuss possible lasting values with the user.
+
+Report the result, what the evidence teaches, consequential gaps and the next decision if needed. Use a few lines when nothing changed. Link detailed receipts. A passing check only establishes what it tested.

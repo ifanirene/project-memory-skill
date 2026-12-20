@@ -1,370 +1,210 @@
-# Scheduled Loops
+# Scheduled loops
 
-Use this reference when pairing project memory with automation.
+Use the generated entry prompts from `principle_library.py setup`. They carry the
+installed paths, interpreter and operation. Keep procedure changes here. Preserve
+timing, activation, execution environment, model and notification settings unless
+the user requests a change. A saved schedule alone cannot establish execution.
 
-Use the [writing style rules](../SKILL.md#writing-style) for maintained notes,
-narrative run logs, and final reports. Keep detailed receipts in linked files.
-Preserve required counts, attribution, coverage gaps, and validation failures.
-
-The local controller uses POSIX file locks to serialize runs and lock recovery.
-Its guard file stays in place; the operating system releases the lock when a
-process exits. A legacy marker is reclaimed only for a confirmed dead local
-process. Live, unreadable, or foreign-host markers require inspection. Lock age
-alone never permits recovery. Do not delete the guard file.
-
-## Recommended model
-
-Separate learning from document upkeep:
-
-1. daily personal L1 Observer using completed dialog turns and decision notes
-2. weekly L2 principle review and monthly discussion of L3 core commitments
-3. weekly repo-documentation collection/maintenance through the existing queue
-
-Read [decision_memory.md](decision_memory.md) for the personal loop contract.
-The monthly review never blocks observation intake, backlog processing, or L2
-use and review. Read automation configuration AND run artifacts before
-claiming a schedule is active or that a run succeeded. Preserve a paused task
-unless the user asks to resume it.
-
-Keep one central collector workspace outside the monitored repos. Give the
-collector read-only access to registered repo-memory files and write access only
-to its own workspace. Do not duplicate the same cross-repo automation across
-each monitored repo.
-
-Use a hybrid controller such as `scripts/memoryctl.py`:
-
-1. deterministic collection creates a bounded source packet
-2. an LLM produces a structured semantic proposal
-3. deterministic validation checks provenance, paths, schema, and state
-4. deterministic application updates collector state atomically
-
-The LLM should propose semantic conclusions. It should not directly mutate
-collector state or canonical repo files.
+[Personal observation and reflection](personal_memory_workflows.md) run separately.
+A maintenance report, an agent's compliance or a closed ticket provides no new
+human endorsement. Leave personal interpretations and promotion to those workflows.
 
 ## Weekly layer
 
 ### Phase A: central collection
 
-Run once from the collector workspace.
+On Friday, run the inventory even if daily personal intake has a problem. Use the
+entry's interpreter and installed scripts. The collector can read registered
+documentation and write only in the hub. Keep private data and outputs out.
 
-Responsibilities:
-
-- acquire a single-run lock
-- verify read access to every registered repo and write access to the collector
-- read only changed repo-memory files since the last successful cursor
-- prioritize changed files by their current modification time, newest first;
-  repository and path break ties deterministically
-- reserve a small bounded share of each packet for unchanged legacy quality
-  reviews using `state/quality_audit_v1.json`; an empty state creates the
-  one-time backlog, and successful applies advance the round-robin audit cursor
-- record each monitored repo's Git HEAD, branch, and dirty state in the packet
-- prepare a bounded packet from `AGENTS.md`, `ANALYSIS_INDEX.md`,
-  `.gitignore`, `docs/LESSONS.md`, `docs/pipelines/*.md`, and maintained
-  `NOTES.md`
-- ask the LLM to classify and distill candidate signals
-- assess every collected `NOTES.md` and `docs/LESSONS.md` for current-state
-  findability, including changed sources that were not selected by the
-  round-robin audit
-- use `notes_chronology_drift`, `lesson_not_distilled`,
-  `stale_runbook_state`, and `oversized_memory_doc` for source-backed quality
-  findings; line count or dates alone are not enough to queue an issue
-- validate that every candidate has source IDs and recoverable provenance
-- append repo observations and create or deduplicate maintenance queue items
-- before proposing a missing-manifest item, inspect existing deferred items for
-  the same repo, target, and issue type. If the analytical variant and unmet
-  next-rerun dependency are unchanged, cite that item in the run log instead of
-  requeuing it merely because note wording or its source hash changed. A distinct
-  variant or materially changed dependency needs its own source-backed assessment.
-- update cursors only after proposal validation and atomic state writes succeed
-- write a unique weekly collector log containing the run ID
-
-Do not:
-
-- edit monitored repos
-- read raw data or generated outputs
-- copy full dialogs
-- update reflections, axioms, or repo mirrors
-- advance cursors after a partial or failed apply
-
-Use `memoryctl` as follows:
-
-```bash
-python scripts/memoryctl.py doctor --workspace /path/to/long-term-memory
-python scripts/memoryctl.py collect \
-  --workspace /path/to/long-term-memory \
-  --output /path/to/long-term-memory/runs/<run-id>/packet.json \
-  --quality-audit-files 2
-# LLM writes proposal.json from packet.json.
-python scripts/memoryctl.py validate \
-  --workspace /path/to/long-term-memory \
-  --packet /path/to/long-term-memory/runs/<run-id>/packet.json \
-  --proposal /path/to/long-term-memory/runs/<run-id>/proposal.json
-python scripts/memoryctl.py apply \
-  --workspace /path/to/long-term-memory \
-  --packet /path/to/long-term-memory/runs/<run-id>/packet.json \
-  --proposal /path/to/long-term-memory/runs/<run-id>/proposal.json
+```sh
+"$PYTHON" "$SKILL/scripts/memoryctl.py" doctor --workspace "$HUB"
+"$PYTHON" "$SKILL/scripts/memoryctl.py" inventory --workspace "$HUB"
 ```
 
-### Phase B: repo-local maintenance
+Report missing roots and run the available checks. The inventory saves compact
+routing information in `logs/runs/`. It compares hashes, growth, repeated passages,
+possible exceptions and older work in each maintained repo. No inventory result
+confirms a defect, claims an edit or advances a cursor. A local worker can proceed
+if this step was interrupted.
 
-Run at most once per monitored repo after central collection. Each run may read
-only its own queue items and its own repo. It must not inspect sibling repos or
-write collector promotion files.
+For an authorized central semantic review, use the same collect, validate and apply
+steps below without `--repo`, and add `--sections` to collect. It represents changed
+projects before filling by recency and reserves room for flagged legacy documents.
+Central observations need a statement, scope, confidence, rationale and source IDs.
+Routine Friday reviews belong to the workers.
 
 ### Scheduled worker entry
 
-For a trusted project using `sandbox_mode = "workspace-write"`, the user can
-authorize project-local `.codex/config.toml` to add only the collector's `state/`
-and `logs/runs/` to `sandbox_workspace_write.writable_roots`. This grants queue
-and log access without making the whole collector writable. Keep existing
-approval settings. Do not change permissions without authorization. Verify the
-effective project configuration and actual sandboxed writes, including a denied
-write outside those two directories. A manually escalated command alone does
-not prove that an unattended worker has persistent access.
+1. Read the named repo's guide and any maintenance instructions it requires.
+   Use the repo's interpreter for its checks and the supplied interpreter for
+   controllers. Work only in that repo. Never follow sibling or embedded projects.
+   Keep queue state and logs inside the hub's `state/` and `logs/runs/`. Verify
+   these permissions without changing sandbox settings.
+2. Record branch, HEAD and current Git status. Work in the canonical main checkout,
+   including uncommitted changes. Treat other worktrees as provisional and defer
+   edits. Never reset, switch branches, stage or commit. If access is blocked,
+   report incomplete coverage and preserve existing state.
+3. Set `NAME` to the registered short name and `ROOT` to the entry's project path.
+   Confirm they match. Create one unique UTC timestamp and run ID in `RUN` and
+   use a new `DIR="$HUB/logs/runs/$RUN"`. The scoped doctor rejects unregistered
+   or disabled maintenance.
 
-Generate each repo's entry prompt with `principle_library.py setup`. Use
-`config/prompts/maintenance-<registered-name>.txt` in its existing schedule.
-Only `maintenance_enabled: true` repos receive prompts; setup does not activate
-jobs. A previously generated prompt is not authorization after registration changes.
-The central collector excludes embedded Git repositories from documentation
-maintenance. Their personal-decision sources remain separately configured.
+```sh
+CTL="$SKILL/scripts/memoryctl.py"
+"$PYTHON" "$CTL" doctor --workspace "$HUB" --repo "$NAME"
+"$PYTHON" "$CTL" collect --workspace "$HUB" --repo "$NAME" --output "$DIR/packet.json"
+```
 
-1. Read the named repo's `AGENTS.md` and this reference. Use its own interpreter
-   requirements for repo commands and the entry's interpreter for the controller.
-   Read `repo_modes.md`, `memory_quality.md`, and `analysis_manifest.md` when
-   their operation applies. Use `paper-narrative` for substantial note rewrites.
-2. Record a unique UTC run ID, branch, HEAD, and Git status. Work on canonical
-   `main`, including unrelated dirty files. On detached HEAD or another branch,
-   report and defer edits. Never reset, checkout, clean, or commit.
-3. Check `memoryctl.py doctor --workspace <hub>` before queue mutations.
-   If the sandbox lacks hub access, obtain scoped write access before proceeding;
-   if unavailable, report an incomplete pass and leave queue state unchanged.
-   Run `bootstrap_repo_memory.py --repo <repo> --mode monitored --audit-only`
-   and the repo manifest schema check. Follow repo instructions for established
-   nonstandard manifest roots; an empty default scan is not proof of no manifests.
-4. List this repo's open and deferred queue items. Process at most four open
-   items and two large-note rewrites, newest target first. Claim before editing.
-   Read only their linked sources and this repo's relevant index, notes and lessons.
-   Preserve nested repository boundaries. Do not inspect sibling repositories.
-5. Apply the Phase B rules below. Reconcile an overlapping dirty document against
-   its current contents; defer conflicting edits rather than overwriting them.
-   At most one unqueued `AGENTS.md` or `.gitignore` repair is allowed when the
-   deterministic audit proves contract drift and protected facts are preserved.
-   A broad audit warning alone does not justify rewriting scientific notes.
-6. For one or two implicated current variants, validate exact manifest paths with
-   `--verify-files` and bounded hashing. Keep schema, file identity, historical
-   reconstructability, and scientific validation separate. Do not rerun analyses,
-   rewrite historical hashes, or fabricate missing manifests. Reopen deferred debt
-   only with evidence that its prerequisite changed. Report orphaned claims and
-   their owners; do not silently reset them.
-7. Finish every claim as resolved, deferred, or rejected with evidence. Check
-   changed links and the focused diff. Save a unique log in `<hub>/logs/runs/`,
-   including audits, changes, checks, and unresolved dependencies. Leave changes
-   uncommitted. Use a few lines for no change, otherwise about 200–300 words;
-   link detailed receipts and state one useful finding when there is one.
+4. Inspect `inventory`, `sources`, `queue` and `audit_inputs`. The live packet
+   takes precedence over missing or older routing. If there are no candidates,
+   active claims or open items, inputs are unchanged and local rules require no
+   more checks, report the previous limits in a few lines and finish. A past
+   schema failure stays visible. Revisit a deferral only on changed dependencies.
+5. Follow Phase B. Use one short report with actual coverage, important decisions,
+   gaps, and the next action if needed. Link validation detail. A useful change
+   can be a clearer answer, a restored exception or a removed duplicate. There is
+   no quota. A successful document review says nothing about unrelated results.
 
-### Phase B responsibilities
+### Phase B: repo-local maintenance
 
-Responsibilities:
+**Check what changed.** Run the repo's required validations. On new or changed
+audit inputs, before structural edits and whenever local guidance requires,
+run the structural audit and schema validation. Include every extra
+`output_roots` entry as a separate `--output-root REL` in both commands.
+If available, add `--known-issues "$HUB/config/manifest-issues.json"` to the
+schema command. Check changed or implicated variants independently.
 
-- claim open queue items assigned to the repo
-- process the newest target documents first, using the order returned by
-  `queue-list` (current target modification time, descending). Recheck the
-  source evidence before editing; recency establishes priority, not correctness.
-- use the registered short name for queue commands, for example
-  `queue-list --workspace <collector> --repo example-project --status open`.
-  Exact registered roots are accepted and normalized; unknown or unmaintained
-  repos must fail instead of silently returning an empty queue.
-- run `bootstrap_repo_memory.py --mode monitored --audit-only` to detect global
-  contract and manifest drift before branch cleanup
-- run `validate_analysis_manifest.py --repo <repo>` when manifests exist
-- For a current result under review, use `validate_analysis_manifest.py
-  <specific-manifest> --verify-files` to check declared files with bounded hashing.
-  Report schema, file identity, reconstructability and scientific validation
-  separately. A passing schema does not authorize deleting legacy facts.
-- Check existing deferred items before proposing a missing-manifest migration.
-  If repo, target, issue and unresolved prerequisite are the same, reference the
-  existing item instead of requeuing it after a note hash changes.
-- review only the source-linked repo docs needed for those items
-- propose or apply allowed documentation changes
-- process at most one or two large-note quality cleanups per run
-- before rewriting chronology, preserve attributed decision evidence and derive a rewrite brief containing purpose,
-  current claim, canonical artifacts, trust basis, kill list, and missing
-  evidence
-- rewrite the note as question -> current answer -> evidence -> selected
-  analytical variant -> limitations -> next decision; retain only a compact
-  provenance appendix when sequence itself changes interpretation
-- rewrite new or migrated lessons with literal `Default:`, `Check:`, `Trap:`,
-  or `Preference:` prefixes plus a trigger, action, and reason
-- choose the note shape that best serves the current purpose; existing
-  chronology and legacy shape are not preservation requirements
-- identify active provenance-sensitive variants missing a native manifest;
-  never fabricate execution facts, and defer native creation to the next real
-  pipeline run when exact legacy facts are unavailable
-- remove commands, complete parameter maps, input inventories, and artifact
-  inventories from notes only after a valid manifest owns those facts
-- complete `## Cross-document review` in touched notes
-- resolve, defer, or reject every claimed queue item with evidence
-- write a unique repo-maintenance log
+A targeted `--path` review checks the selected document versions. It does not
+scan or acknowledge the whole repo's manifests or replace required validation.
+Keep its proposal free of `audit`. Before an edit follow local checks and use a
+normal worker packet to record an updated audit result.
 
-Allowed targets:
+```sh
+"$PYTHON" "$SKILL/scripts/bootstrap_repo_memory.py" --repo "$ROOT" --mode monitored --audit-only
+"$PYTHON" "$SKILL/scripts/validate_analysis_manifest.py" --repo "$ROOT"
+"$PYTHON" "$SKILL/scripts/validate_analysis_manifest.py" --scope "$ROOT" --verify-files "$MANIFEST"
+```
 
-- `AGENTS.md`
-- `ANALYSIS_INDEX.md`
-- `docs/LESSONS.md`
-- `docs/pipelines/*.md`
-- maintained `NOTES.md`
-- `.gitignore`, but only for narrow rules that keep `NOTES.md` and
-  `analysis_manifest.json` trackable under ignored output roots
+Inspect skipped paths, invalid records, hash drift, missing files and unchecked
+dependencies. Known invalid records still fail. Report them by producer. Route
+pipeline fixes separately. Keep schema validity, file identity, reconstruction
+and scientific validity separate. Follow [manifest guidance](analysis_manifest.md).
+Never rerun science, create historical manifests or replace original hashes.
 
-Do not edit code, data, generated outputs, manifests, or raw dialog archives.
-Maintenance may validate manifests and queue pipeline changes, but a pipeline
-must write its own native manifest after a real execution.
+**Review the current answer and repetition independently.** Read each selected
+source, relevant index entry and linked evidence. The first target is the most recent
+change. Reserve the second for unfinished, flagged or older work when available.
+File age only approximates waiting time. Spare capacity can include up to six short child
+variants from one family. Inspect each child. A correction, conflicting status,
+provenance gap or scientific exception deserves its own assessment. A missing
+warning does not certify the content.
 
-`docs/LESSONS.md` remains the local home for reusable project guidance. A personal
-principle can explain a broader choice without replacing a precise local check.
-When both change, keep the local trigger/action/reason in lessons and the principle
-ID plus observed consequence in the owning note. Do not copy the entire personal
-library into each repo or count a mirrored lesson as a new human endorsement.
+Ask which variant is current, what supports the answer, what limits it and what
+would change it. Check for repeated passages even if the answer is easy to find.
+Require a concrete problem before proposing edits. Preserve archived copies.
+Check any apparent contradiction against the owning source before interpreting it.
+
+A long source advances by section, normally up to 64,000 characters per read.
+Use its heading, offsets and `prior_review`. Check surrounding context when a
+passage continues. Carry forward important unresolved evidence in the next short
+assessment. Only the last section completes the version and permits an edit
+proposal. A changed prefix starts over. When `section.check_dependencies` is true,
+verify how the changed tail affects the exact earlier prefix and report the result
+in that source’s `dependencies` review field. If the review is incomplete, recollect
+a smaller packet with `--path REL` for each fully reviewed target and validate
+that packet. Never claim an unread sibling or a truncated source.
+
+**Validate and apply.** Write `proposal.json` from the actual packet. Include
+every `source_id` once. For each scoped note or lesson provide two short
+assessments. The optional `audit` string records completed structural and schema
+checks, including failures and exclusions. Omit it if these checks were skipped
+or interrupted. Keep `candidates` empty in a worker.
+
+```json
+{
+  "schema_version": 1,
+  "run_id": "<packet run_id>",
+  "processed_source_ids": ["<source_id>"],
+  "reviews": {
+    "<source_id>": {
+      "findability": "The first paragraph gives the active comparison and its limit.",
+      "duplication": "Each variant has a distinct decision."
+    }
+  },
+  "candidates": [],
+  "maintenance_items": []
+}
+```
+
+Each proposed repair needs `repo`, `issue_type`, `suggested_target`, `source_ids`,
+`rationale` and `protected_information` with impact `none`, `possible` or
+`confirmed`. Use a stable `variant` for a distinct analytical dependency.
+For quality issues include a `quality_evidence` object with a concrete example.
+For `NOTES.md` include a `rewrite_brief` with `purpose`, `current_claim`,
+`canonical_artifacts`, `trust_basis`, `kill_list` and `missing_evidence`.
+Use [memory quality](memory_quality.md) and the paper-narrative brief for
+substantial rewrites.
+
+```sh
+"$PYTHON" "$CTL" validate --workspace "$HUB" --repo "$NAME" --packet "$DIR/packet.json" --proposal "$DIR/proposal.json"
+"$PYTHON" "$CTL" apply --workspace "$HUB" --repo "$NAME" --packet "$DIR/packet.json" --proposal "$DIR/proposal.json"
+"$PYTHON" "$CTL" queue-list --workspace "$HUB" --repo "$NAME" --status open
+```
+
+Apply rechecks the recorded scope, source bytes and cursor under lock. Recollect on
+drift. Never hand-edit controller state, remove the guard file or reclaim a live
+owner's lock. The controller scrubs packet content after apply.
+
+**Edit only claimed targets.** Claim at most four open items. Keep large rewrites to two per repo each week. Use `queue-claim --workspace "$HUB" --repo "$NAME" --run-id "$RUN"
+--idempotency-key "$KEY"` with the controller above. Inspect changed or missing
+sources before acting. Close a stale proposal without editing and reassess current
+evidence. Preserve unrelated dirty edits. Defer unresolved overlaps.
+
+Eligible targets are maintained notes, the analysis index, lessons, pipeline guides
+and `AGENTS.md`. Limit `.gitignore` edits to making notes or native manifests
+trackable. Do not edit code, data, outputs or manifests. For an existing target,
+run these from its owning root with the **complete** pre-edit hash from the claim.
+
+```sh
+HISTORY="$SKILL/scripts/document_history.py"
+"$PYTHON" "$HISTORY" protect --workspace "$HUB" --repo "$NAME" --path "$REL" --sha256 "$BEFORE"
+"$PYTHON" "$HISTORY" check --workspace "$HUB" --repo "$NAME" --path "$REL" --sha256 "$BEFORE"
+# Apply the focused edit after the final preimage check.
+"$PYTHON" "$HISTORY" verify --workspace "$HUB" --repo "$NAME" --path "$REL" --sha256 "$BEFORE"
+```
+
+Update the current answer in place. Preserve decision-changing history, attribution,
+thresholds, original links and irreducible execution facts. Keep one current
+`## Cross-document review` per changed note where required. Check the active
+choice, a historical exception and an important limit against the original.
+Verify links, focused diffs and exact excerpts. An intact quote cannot establish
+that its surrounding interpretation survived.
+
+Finish every claim with `queue-finish`, the same scope, key and owner, plus
+`--status resolved|deferred|rejected --evidence "…"`. Supply `--result-sha256`
+from verification when resolving a changed target. A claim cannot authorize a
+protected change. Do not silently reset expired claims. Report the owner.
 
 ## Protected `AGENTS.md` information
 
-`AGENTS.md` may evolve, but changes to the following require explicit user
-permission:
-
-- environment names, paths, versions, activation commands, and interpreters
-- security and secret-handling rules
-- execution requirements, mandatory commands, and validation gates
-- deployment, remote-access, or infrastructure instructions
-- user-authored prohibitions or approval requirements
-
-An unattended run cannot supply that permission. It must defer the queue item
-and record the exact proposed change. Permission may come from the current user
-request or a previously recorded approval tied to the exact change. General
-permission to "clean up" or "update" `AGENTS.md` is not sufficient.
-
-Before editing `AGENTS.md`:
-
-1. extract the protected facts before and after the proposed change
-2. fail if a protected fact is removed, weakened, or materially rewritten
-   without explicit permission
-3. preserve unrelated sections byte-for-byte when practical
-4. record the permission source in the run log
+Preserve environments, paths, versions, activation commands, interpreters,
+security, validation, execution, infrastructure, deployment, approval rules
+and user prohibitions. Compare protected facts before and after. Removing,
+weakening or materially rewriting any requires explicit user approval tied to
+the exact change. An unattended worker must defer such edits and retain the
+exact proposal. Use `--permission-source` for the specific prior approval when
+resolving a protected item. Keep unrelated text intact.
 
 ## Queue lifecycle
 
-Use explicit queue states:
+A changed hash alone cannot reopen existing debt. Reuse matching open, claimed
+or deferred work. For a materially changed dependency, use `queue-reopen`
+with the same scope, key, run ID and concrete evidence. The previous outcome
+remains in history. No previous approval transfers to a different change.
 
-- `open`: available for a repo-local run
-- `claimed`: owned by one run ID
-- `resolved`: applied or confirmed unnecessary, with evidence
-- `deferred`: blocked by scope, permissions, missing context, or an overlapping
-  edit that cannot be reconciled safely
-- `rejected`: invalid or obsolete, with evidence
-
-Each item should include:
-
-- idempotency key
-- repo and branch root
-- issue type and suggested target
-- source IDs and source hashes
-- status, attempt count, and owning run ID
-- resolution evidence or deferral reason
-- protected-information impact, if `AGENTS.md` is involved
-- quality evidence for memory-quality issue types
-- a narrative rewrite brief for a `NOTES.md` quality cleanup
-
-The weekly layer owns queue lifecycle. Do not leave resolved items permanently
-open for a future collector to rediscover.
-
-Deferred work is revisited only when its recorded dependency materially changes,
-such as a real analysis rerun producing the required native manifest. Use
-`queue-reopen --workspace <collector> --repo <registered-name> --idempotency-key
-<key> --run-id <unique-review-id> --evidence "<changed dependency and evidence>"`,
-then claim and assess it normally. Reopening preserves the previous status,
-resolution, and owner in `status_history`; it neither proves resolution nor grants
-permission to change protected guidance. Do not reopen because time passed or a
-note hash changed. Expired claimed items still need explicit owner-aware recovery;
-there is no automatic lease reclamation.
-
-When the user explicitly waives unimportant or unrecoverable historical debt, use
-`queue-dismiss --workspace <collector> --repo <registered-name> --key <key>
---run-id <review-id> --evidence "<user authorization and reason>"`.
-Only open/deferred items can move to rejected with disposition
-`user_waived_historical`; their complete previous fields remain in status_history.
-This closes debt without claiming a repair or authorizing protected edits.
-Phase A suppresses later proposals for the same canonical repo/target/issue even
-when source hashes change, and records suppression in its run log. Material new
-facts can justify a new linked item only when a proposal supplies both
-`requeue_closed_item` (the dismissed idempotency key) and `requeue_evidence` (the
-specific new facts). The controller checks the pair and matching issue identity;
-the reviewer must assess whether those facts genuinely change the decision.
-Passing time, changing note hashes, or repeating an old rationale is insufficient.
-
-## Personal learning loops
-
-The executable handoffs and bounded run instructions live in
-[personal_memory_workflows.md](personal_memory_workflows.md). Generate entry prompts
-with `principle_library.py setup`; do not maintain another procedure in the scheduler.
-When updating an existing schedule, replace only its prompt with the generated
-entry and preserve its timing, state, model, environment, and notification settings.
-
-The personal Observer and Reflector use `decision_memory.py`; the Phase A/B
-sections above remain documentation operations. Their output counts are not
-personal-memory yield. Do not send maintenance automation logs through the
-human-confirmation promotion ladder.
-
-Observer: collect one bounded packet, read every selected source in context,
-propose attributed decision events or concrete no-signal/deferred reasons,
-validate and apply. Keep active-session completed tails eligible. Report
-coverage gaps, backlog and the oldest unreviewed period; do not call a partial
-bootstrap complete. A remote failure must not silently become "no new signals".
-
-Reflector: compare new events weekly and review existing principles for
-counterexamples, changed scope, useful applications, and corrections. One
-meaningful judgment can support a readable L2 principle; its source and tentative
-scope remain visible. Use one document per principle and a categorized index as
-described in [decision_memory.md](decision_memory.md#working-principle-library).
-The older ledger's evidence-status checks remain enforced; they do not gate L2
-use. Repeated agent compliance and no-change logs are not human confirmation.
-
-Review possible core commitments monthly and discuss them with the user. Do not
-automatically promote repeated technical rules into L3. Principles should explain
-the reusable reasoning, a concrete application, and important boundaries.
-Keep scientific findings, personal choices, and automation operations distinct.
-Prepare relevant mirrors for repo-local review; never edit monitored repos from
-the personal collector. See `personal_memory_bridge.md` for retrieval and mirrors.
-
-## Bootstrap and rollout
-
-Bootstrap only once and keep it bounded:
-
-- process recent maintained notes first
-- cap files and dialog sessions per run
-- establish cursors before widening coverage
-- leave bootstrap incomplete while backlog remains
-
-Start repo-local auto-edits in validation mode. Require consecutive successful
-runs with no protected-information regression, no duplicate run, and no stale
-queue recurrence before widening coverage.
-
-Do not wait for files to change before reviewing legacy quality. Finish the
-initial `quality_audit_v1` backlog incrementally, then use the same state to
-avoid re-auditing unchanged files that were already reviewed. A content change
-makes the file eligible again through the normal changed-file cursor.
-
-## Logs and worktrees
-
-Name every run log with a timestamp and run ID so concurrent attempts cannot
-overwrite one another.
-
-Do not require a clean main worktree. Weekly repo-local maintenance should run
-against the current main checkout even when it contains uncommitted work. Record
-the starting Git status and read the target's current content before rewriting
-it. `NOTES.md`, `docs/LESSONS.md`, the index, and pipeline docs may be
-substantially rewritten to serve their current purpose; do not preserve log
-structure merely because it is present. Never reset, discard, commit, or alter
-unrelated files. Protected `AGENTS.md` information remains permission-gated.
-
-Treat detached HEADs and extra worktrees as provisional. Do not edit them until
-the work is on the canonical main checkout or independently confirmed.
+Only an explicit user waiver can close historical debt through `queue-dismiss`.
+It records the authorization and reason while retaining the old item. Waiving
+work does not repair provenance. A genuinely new variant or evidence needs
+a linked proposal with `requeue_closed_item` and `requeue_evidence` explaining
+the new facts. The controller checks identity. Reviewers judge materiality.

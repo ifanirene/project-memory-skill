@@ -100,8 +100,8 @@ def test_deferred_sources_rotate_between_collect_apply_cycles(tmp_path, kind):
         "dialog_roots": [str(sessions)], "repos": [
         {"name": "repo", "root": str(repo), "decision_patterns": ["*.md"]}]}))
     seen = set()
-    for _ in range(3):
-        packet_path = tmp_path / "packet.json"
+    for n in range(3):
+        packet_path = tmp_path / "runs" / f"packet{n}.json"
         dm.collect(Namespace(workspace=tmp_path, output=packet_path, repo=None,
                              session_limit=4, max_sources=1))
         packet = json.loads(packet_path.read_text())

@@ -12,6 +12,7 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'scripts'))
 import decision_memory as dm
 import principle_library as pl
+from approval_fixture import approve, propose_text
 
 
 def write_entry(workspace, *, key='X01', ledger_ids=None, event_ids=None, aliases=None):
@@ -106,7 +107,11 @@ def test_fresh_workspace_collection_to_use_and_feedback(tmp_path):
     # Plain render cannot turn a detected correction into reviewed guidance.
     dm.render(w, dm.ledger(w))
     assert pl.sync(w, check=True)['needs_review'] == ['X01']
-    path.write_text(path.read_text().replace('Bounded reasoning', 'Revised limits after the correction; bounded reasoning'))
+    updated = path.read_text().replace('Bounded reasoning', 'Revised limits after the correction. Bounded reasoning')
+    review = propose_text(w, 'X01', updated)
+    with pytest.raises(ValueError, match="explicit approval"):
+        apply_proposal(w, review)
+    apply_proposal(w, approve(w, review))
     pl.sync(w, reviewed=['X01'], review_packet=pl.review_packet(w))
     assert 'Revised limits' in pl.task_context(w, ['X01'])
     assert len(dm.ledger(w)['events']) == 2
@@ -144,7 +149,8 @@ def test_changed_interpretation_retires_or_invalidates_but_unrelated_event_does_
     state['events'][0]['scope'] = 'Changed scope'
     assert pl.entries_at(w, state)[0]['needs_review']
     path = w / 'principles/x01-example.md'
-    path.write_text(path.read_text().replace('---\n', '---\nstatus: retired\n', 1))
+    retirement = propose_text(w, "X01", path.read_text().replace('---\n', '---\nstatus: retired\n', 1))
+    apply_proposal(w, approve(w, retirement))
     pl.sync(w)
     with pytest.raises(ValueError, match='retired'):
         pl.task_context(w, ['X01'])
@@ -332,8 +338,15 @@ def test_saved_review_allows_unrelated_daily_evidence_and_preserves_authored_bod
     other = write_entry(w, key='X02')
     pl.sync(w)
     started_review = pl.review_packet(w)
-    # A reviewer can improve authored guidance without changing its evidence links.
-    authored.write_text(authored.read_text().replace('Bounded reasoning', 'Manual correction: bounded reasoning'))
+    # Even a prose change requires separate approval after publication.
+    original = authored.read_text()
+    revised = original.replace('Bounded reasoning', 'Manual correction: bounded reasoning')
+    authored.write_text(revised)
+    with pytest.raises(ValueError, match="Unapproved"):
+        pl.sync(w, reviewed=["X01"], review_packet=started_review)
+    with pytest.raises(ValueError, match="Unapproved"):
+        pl.task_context(w, ["X01"])
+    authored.write_text(original)
     body = pl.parse(authored)['body']
     other_before = other.read_bytes()
     packet_before = copy.deepcopy(started_review)
@@ -345,6 +358,9 @@ def test_saved_review_allows_unrelated_daily_evidence_and_preserves_authored_bod
     assert other.read_bytes() == other_before
     assert started_review == packet_before
     assert (w / pl.LEDGER).read_bytes() == ledger_before
+    assert 'Manual correction' not in pl.task_context(w, ['X01'])
+    apply_proposal(w, approve(w, propose_text(w, "X01", revised.replace(
+        original.split('---\n')[1], authored.read_text().split('---\n')[1]))))
     assert 'Manual correction' in pl.task_context(w, ['X01'])
 
 
@@ -413,11 +429,16 @@ def test_cli_stale_packet_rejected_and_rereview_accepted(tmp_path):
     review = subprocess.run(command + ['review', '--workspace', str(w)],
                             check=True, capture_output=True, text=True)
     packet_path.write_text(review.stdout)
-    authored.write_text(authored.read_text().replace('Bounded reasoning', 'Revised after the correction; bounded reasoning'))
+    updated = authored.read_text().replace('Bounded reasoning', 'Revised after the correction; bounded reasoning')
+    apply_proposal(w, approve(w, propose_text(w, 'X01', updated)))
+    assert subprocess.run(sync, capture_output=True, text=True).returncode != 0
+    packet_path.write_text(subprocess.run(command + ['review', '--workspace', str(w)],
+                                          check=True, capture_output=True, text=True).stdout)
+    approved_ledger = (w / pl.LEDGER).read_bytes()
     result = subprocess.run(sync, check=True, capture_output=True, text=True)
     assert json.loads(result.stdout)['needs_review'] == []
     assert 'Revised after the correction' in pl.task_context(w, ['X01'])
-    assert (w / pl.LEDGER).read_bytes() == before[pl.LEDGER]
+    assert (w / pl.LEDGER).read_bytes() == approved_ledger
     checked = subprocess.run(sync + ['--check'], capture_output=True, text=True)
     assert checked.returncode == 1
     assert '--check cannot acknowledge' in checked.stderr

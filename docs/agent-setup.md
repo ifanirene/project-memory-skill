@@ -6,11 +6,10 @@ This guide is for the agent helping a user adopt the skill. Start with one exist
 
 Use an agent that can read and edit local files and run Python 3.10 or later. The Python helpers use the standard library, and collection and file locking require a POSIX host such as macOS or Linux. Dialogue intake reads local Codex and Claude Code session files; do not assume access to cloud-only history.
 
-Reuse an existing installation when present. Otherwise, clone a fixed release of
-the maintained source repository:
+For a new installation of the 0.3.0 workflow, clone `main` as shown below. Check for an existing installation first. For a repeatable checkout, record the commit with `git rev-parse HEAD` from the clone. The earlier `v0.2.1` release predates this workflow.
 
 ```sh
-git clone --branch v0.2.1 --depth 1 https://github.com/ifanirene/project-memory-skill.git /path/to/project-memory-skill
+git clone --depth 1 --branch main https://github.com/ifanirene/project-memory-skill.git /path/to/project-memory-skill
 python3 /path/to/project-memory-skill/scripts/install.py
 ```
 
@@ -98,7 +97,7 @@ python3 "$skill_dir/scripts/principle_library.py" setup \
   --python /absolute/path/to/python3
 ```
 
-`setup` writes workspace state, a managed instruction snippet, the principle index, and entry prompts under `config/prompts/`. It preserves existing ledger state, creates no schedules, and does not touch project repositories. Omit `--registry` when refreshing an existing workspace whose registry is already in place.
+`setup` writes workspace state, a managed instruction snippet, the principle index, and entry prompts under `config/prompts/`. It preserves existing ledger state, creates no schedules, and does not touch project repositories. Omit `--registry` when refreshing an existing workspace. Check current published editions first. Back up a custom human registry before explicitly replacing it with `--update-registry-view`.
 
 To let tasks use personal principles in a specific project, explicitly bind that project's instruction file:
 
@@ -122,13 +121,13 @@ The Python helpers handle bounded collection, storage, and structural checks; th
 
 A single well-reasoned judgment can support a tentative L2 principle; no recurrence threshold is required. Older ledger status labels (`candidate`, `reflection`, `axiom`) track evidence maturity rather than defining L3, and a detailed L3 synthesis method is not yet specified—keep L3 interpretations tentative for user discussion, not autonomous promotion.
 
-For an initial pass, run the daily observer workflow on a bounded packet, inspect cited turns and notes in context, and validate before applying ledger updates. Then run the weekly review workflow to draft or refine principles using [the principle template](../templates/PRINCIPLE.md).
+For an initial pass, run the daily observer workflow on a bounded packet, inspect cited turns and notes in context, and validate before applying ledger updates. Then run the weekly review to group decisions, test alternatives and draft any new guidance with [the principle template](../templates/PRINCIPLE.md). Before changing an existing principle or its interpretation, show the exact change and obtain explicit approval through [the approval procedure](../references/decision_memory.md#existing-principle-changes).
 
-When a retrieved principle shapes a task or gets corrected by new results, record that outcome in the project's registered note so the next collection pass picks it up. Linked corrections can block stale retrieval until weekly review revisits the principle; these structural checks guard against unreviewed drift but do not prove semantic truth or guarantee better decisions. Treat missing source files as explicit gaps, and never treat agent compliance or user silence as personal endorsement.
+Use `task-context --question` for a consequential open choice, with optional IDs. When a retrieved principle shapes a task or gets corrected by new results, record that outcome in the project's registered note so the next collection pass picks it up. Linked corrections can block stale retrieval until weekly review revisits the principle; these structural checks guard against unreviewed drift but do not prove semantic truth or guarantee better decisions. Treat missing source files as explicit gaps, and never treat agent compliance or user silence as personal endorsement.
 
 ## Schedule only requested loops
 
-If the user asks for automation, register the generated `daily-observer.txt` and `weekly-review.txt` prompts in the host scheduler using the user's timezone and requested cadence. Preserve existing timing, active/paused state, model, environment, and notification settings unless the user requests a change. Keep scheduler wrappers thin and defer behavior to the [scheduled loops procedure](../references/scheduled_loops.md).
+If the user asks for automation, use the generated `daily-observer.txt`, `weekly-review.txt` and applicable `maintenance-*.txt` prompts in the host scheduler using the user's timezone and requested cadence. Preserve existing timing, active/paused state, model, environment, and notification settings unless the user requests a change. Keep scheduler wrappers thin and defer behavior to the [scheduled loops procedure](../references/scheduled_loops.md).
 
 For repository documentation upkeep, schedule `maintenance-<name>.txt` only for repositories with `maintenance_enabled` and follow the [scheduled worker entry](../references/scheduled_loops.md#scheduled-worker-entry). Keep roles separate: the central collector reads monitored repositories and writes only to the private workspace, while repo-local maintenance workers own edits inside their respective projects.
 

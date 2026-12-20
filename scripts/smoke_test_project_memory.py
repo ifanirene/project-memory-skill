@@ -412,7 +412,11 @@ def main() -> int:
             file=sys.stderr,
         )
         return 2
-    test_root = Path(tempfile.mkdtemp(prefix="project-memory-smoke-"))
+    # In a sandbox tempfile may fall back to the current checkout.
+    scratch = Path(tempfile.gettempdir()).resolve()
+    if scratch.is_relative_to(repo):
+        scratch = repo.parent
+    test_root = Path(tempfile.mkdtemp(prefix="project-memory-smoke-", dir=scratch))
     checks: list[str] = []
     try:
         audit = run_command(

@@ -115,3 +115,101 @@ def test_output_only_repository_cannot_hide_invalid_manifest(tmp_path: Path) -> 
     )
     assert result.returncode == 1
     assert f"INVALID {path}" in result.stdout
+
+
+def test_ignored_custom_roots_are_included_without_entering_other_projects(tmp_path):
+    repo = tmp_path / "project"
+    docs = repo / "analysis assets"
+    docs.mkdir(parents=True)
+    (repo / ".gitignore").write_text("analysis assets/\n")
+    record = docs / "analysis_manifest.json"
+    record.write_text(json.dumps(valid_manifest()))
+    nested = docs / "nested"
+    nested.mkdir()
+    (nested / ".git").write_text("gitdir: elsewhere\n")
+    (nested / record.name).write_text("{}")
+    sibling = tmp_path / "sibling"
+    sibling.mkdir()
+    (sibling / record.name).write_text("{}")
+    (repo / "output").symlink_to(sibling, target_is_directory=True)
+    result = subprocess.run(
+        [sys.executable, str(SCRIPT), "--repo", str(repo), "--output-root", docs.name,
+         "--output-root", "unavailable"],
+        text=True, capture_output=True,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert f"VALID {record}" in result.stdout and "INVALID" not in result.stdout
+    assert f"SKIPPED {nested}" in result.stdout and f"SKIPPED {repo / 'output'}" in result.stdout
+    assert f"SKIPPED {repo / 'unavailable'}" in result.stdout
+    for blocked in (nested / record.name, sibling / record.name, repo / "output" / record.name):
+        result = subprocess.run(
+            [sys.executable, str(SCRIPT), "--scope", str(repo), str(blocked)],
+            text=True, capture_output=True,
+        )
+        assert result.returncode != 0 and "SKIPPED" in result.stdout
+        assert "INVALID" not in result.stdout
+
+
+def test_explicit_scope_limits_discovery_and_invalid_hashes_stop_file_checks(tmp_path):
+    (tmp_path / "output").mkdir()
+    (tmp_path / "output" / "analysis_manifest.json").write_text("{}")
+    selected = tmp_path / "selected.json"
+    value = valid_manifest()
+    value["outputs"]["sha256"] = {"summary.csv": "bad"}
+    selected.write_text(json.dumps(value))
+    result = subprocess.run(
+        [sys.executable, str(SCRIPT), "--scope", str(tmp_path), "--verify-files", str(selected)],
+        text=True, capture_output=True,
+    )
+    assert result.returncode == 1
+    assert result.stdout.count("INVALID") == 1 and "outputs.sha256" in result.stdout
+    assert "FILE_CHECK" not in result.stdout
+
+
+def test_unsafe_output_roots_are_rejected(tmp_path):
+    for path in ("../sibling", str(tmp_path.parent), "**"):
+        result = subprocess.run(
+            [sys.executable, str(SCRIPT), "--repo", str(tmp_path), "--output-root", path],
+            text=True, capture_output=True,
+        )
+        assert result.returncode != 0 and "output directory" in result.stderr
+
+
+def test_known_issues_match_only_this_repository_path_and_bytes(tmp_path):
+    repo = tmp_path / "repo"
+    root = repo / "output"
+    root.mkdir(parents=True)
+    path = root / "analysis_manifest.json"
+    path.write_text("{}")
+    inventory = tmp_path / "known.json"
+    name = "output/analysis_manifest.json"
+    known = {name: hashlib.sha256(path.read_bytes()).hexdigest()}
+    inventory.write_text(json.dumps({"version": 1, "repos": {
+        "registered": {"root": str(repo), "groups": {"legacy": {"sources": known}}},
+        "other": {"root": str(tmp_path), "groups": {"legacy": {"sources": {"ignored": "x"}}}},
+    }}))
+
+    def run(code):
+        result = subprocess.run(
+            [sys.executable, str(SCRIPT), "--repo", str(repo), "--known-issues", str(inventory)],
+            text=True, capture_output=True,
+        )
+        assert result.returncode == code, result.stdout + result.stderr
+        body, summary = result.stdout.split("SCHEMA_SUMMARY ")
+        return body, json.loads(summary)
+
+    body, counts = run(1)
+    assert body == "" and counts["known_invalid"] == 1 and counts["prior_not_seen"] == []
+    path.write_text("[]")
+    body, counts = run(1)
+    assert counts["changed_invalid"] == 1 and f"INVALID {path}" in body
+    path.write_text(json.dumps(valid_manifest()))
+    body, counts = run(0)
+    assert counts["now_valid"] == counts["valid"] == 1
+    path.rename(tmp_path / "old.json")
+    body, counts = run(0)
+    assert counts["prior_not_seen"] == [name] and counts["now_valid"] == 0
+    (repo / "results").mkdir()
+    (repo / "results/analysis_manifest.json").write_text("{}")
+    body, counts = run(1)
+    assert counts["new_invalid"] == 1 and counts["known_invalid"] == 0

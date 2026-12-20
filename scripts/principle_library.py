@@ -15,7 +15,8 @@ import sys
 from datetime import date
 from pathlib import Path
 
-from memoryctl import atomic_write_text, workspace_lock
+from memoryctl import atomic_write_text, atomic_write_json, workspace_lock
+import principle_changes as changes
 
 ROOT = Path(__file__).resolve().parents[1]
 LEDGER = "state/decision_memory_v1.json"
@@ -47,8 +48,8 @@ def safe_path(workspace, relative):
     return path
 
 
-def parse(path):
-    text = path.read_text()
+def parse(path, text=None):
+    text = path.read_text() if text is None else text
     if not text.startswith("---\n"):
         return None  # historical landing pages and README files are not entries
     parts = text.split("\n---\n", 1)
@@ -124,8 +125,12 @@ def evidence_snapshot(entry, state):
 def entries_at(workspace, state=None):
     state = state if state is not None else state_at(workspace)
     entries, names = [], set()
+    register = workspace / changes.EDITIONS
+    published = json.loads(register.read_text()) if register.is_file() else {}
     for path in sorted((workspace / "principles").glob("*.md")):
         safe_path(workspace, path.relative_to(workspace))
+        if path.is_symlink():
+            raise ValueError('Linked principle document')
         entry = parse(path)
         if entry is None:
             continue
@@ -138,7 +143,8 @@ def entries_at(workspace, state=None):
         entry["evidence"] = snapshot
         entry["digest"] = fingerprint(snapshot)
         linked = bool(snapshot["principles"] or snapshot["events"])
-        entry["needs_review"] = linked and meta.get("evidence_digest") != entry["digest"]
+        entry["acknowledged"] = published.get(meta["id"], {}).get("acknowledged", meta.get("evidence_digest"))
+        entry["needs_review"] = linked and entry["acknowledged"] != entry["digest"]
         entry["retired"] = meta.get("status") == "retired" or any(
             p["status"] == "retired" for p in snapshot["principles"])
         # Health is shown at retrieval time. It does not rewrite evidence or
@@ -150,18 +156,22 @@ def entries_at(workspace, state=None):
 
 
 def index_text(entries):
-    lines = ["# Principles", "", MARKER, "",
-             "Read this index first. Select only entries relevant to the current decision,",
-             "usually one to three. Current instructions and evidence take precedence.",
-             "Use the task-context command before applying a selected entry. It checks",
-             "current evidence and includes the full reasoning, limits, and sources.", ""]
+    lines = ["# Principles", "", MARKER, changes.SEAL, "",
+             "Start with the request and current project answer. If a past correction or tradeoff could",
+             "change an open decision, use the usual task-context command with `--question \"the decision\"`.",
+             "Run it from the project. A reviewed case can help even with no principle ID. Skip this",
+             "search for settled reruns or formatting. A past approval never grants permission.", "",
+             "Select zero to three relevant IDs. Retrieve selected entries before use. Current evidence",
+             "and instructions prevail. Changed evidence requires review.", ""]
+    def clean(value):
+        return value.replace("|", "\\|")
+
     for category, title in CATEGORIES.items():
         group = [e for e in entries if e["meta"]["category"] == category and not e["retired"]]
         if not group:
             continue
         lines += [f"## {title}", "", "| ID | Principle | What it means |", "| --- | --- | --- |"]
         for e in group:
-            clean = lambda value: value.replace("|", "\\|")
             flag = " **Needs evidence review.**" if e["needs_review"] else ""
             lines.append(f"| {e['meta']['id']} | [{clean(e['title'])}]({e['path'].name}) | "
                          f"{clean(e['meta']['summary'])}{flag} |")
@@ -173,7 +183,7 @@ def index_text(entries):
         lines += ["## Retained history", ""]
         lines += [f"- {e['meta']['id']}: [{e['title']}]({e['path'].name}) (retired)" for e in retired]
         lines.append("")
-    lines += ["Stable IDs survive title or category changes. Keep earlier IDs as aliases when merging.",
+    lines += ["Keep retired IDs distinct. Cross-link a successor after approval. Aliases must be unique.",
               "Retired entries stay available as history. L2 use does not require L3 promotion.",
               "Record consequential use or correction in existing project notes.", ""]
     return "\n".join(lines)
@@ -205,16 +215,29 @@ def sync(workspace, reviewed=(), state=None, check=False, review_packet=None):
                              "run review again and inspect the changed evidence")
     elif review_packet is not None:
         raise ValueError("--review-packet requires --reviewed")
-    # Validate every selected snapshot before writing any document.
+    changes.check(workspace, entries, state)
+    if reviewed:
+        documents = {x["id"]: x.get("document_digest") for x in review_packet["principles"]}
+        for key in reviewed:
+            e = by_id[key]
+            if documents.get(key) != fingerprint(e["text"]):
+                raise ValueError("Stale document in review. Inspect the current text before acknowledgement.")
+            previous = e["acknowledged"]
+            if previous and previous != e["digest"]:
+                latest = state_at(workspace)
+                if not any(r.get("approved_change", {}).get("documents", {}).get(key, {}).get(
+                        "after_evidence") == e["digest"] for r in latest.get("runs", [])):
+                    raise ValueError("Show the affected existing principle and obtain explicit approval first")
+    # Acknowledge the whole batch in one register write. Leave authored text untouched.
     for key in reviewed:
         e = by_id[key]
-        meta = e["meta"]
-        meta["evidence_digest"] = e["digest"]
-        header = "\n".join(f"{k}: {json.dumps(v, ensure_ascii=False)}" for k, v in meta.items())
-        atomic_write_text(e["path"], f"---\n{header}\n---\n{e['body']}")
-        e["needs_review"] = False
+        if e["needs_review"]:
+            e["acknowledged"] = e["digest"]
+            e["needs_review"] = False
     target = safe_path(workspace, "principles/INDEX.md")
     expected = index_text(entries)
+    if not check:
+        changes.seal(workspace, entries)
     if check:
         if not target.exists() or target.read_text() != expected:
             raise ValueError("Principle index is stale; run sync")
@@ -231,31 +254,49 @@ def sync_if_managed(workspace, state):
     return None
 
 
-def review_packet(workspace):
-    state = state_at(workspace)
+def review_packet(workspace, limit=None):
+    """Snapshot attribution and the next unanswered questions with the ledger digest."""
+    import decision_memory as dm
+    import weekly_review as wr
+    state = dm.ledger(workspace)
     entries = entries_at(workspace, state)
+    changes.check(workspace, entries, state)
     links = {}
     for entry in entries:
         for event in entry["evidence"]["events"]:
             links.setdefault(event["id"], []).append(entry["meta"]["id"])
+    ids, cases, months, missing = wr.due(workspace, state)
+    events = {e["id"]: e for e in state["events"]}
+    if limit is not None and limit <= 0:
+        raise ValueError("The review limit must be positive")
+    view = list(events) if limit is None else ids[:limit]
     return {
-        "state_digest": fingerprint(state),
-        "instruction": "Review choices and corrections in context. Unlinked events are not a backlog or a principle quota.",
+        "state_digest": dm.digest(state),
+        "instruction": "Compare choices by question. Use exact IDs only for events you screened. "
+                       "Record discovery and observed effects separately.",
+        "pending_count": len(ids), "pending_ids": ids[:limit],
+        "oldest_pending_source": min((i["source"]["timestamp"] for k in ids
+            for i in events[k]["evidence"] if i["source"].get("timestamp")), default=None),
+        "missing_findings": missing, "monthly_discussion_due": dm.now()[:7] not in months,
+        "case_questions": {k: row[0]["question"] for k, row in cases.items()},
         "principles": [{"id": e["meta"]["id"], "path": str(e["path"]),
                         "needs_review": e["needs_review"], "retired": e["retired"],
-                        "evidence_digest": e["digest"],
+                        "evidence_digest": e["digest"], "document_digest": fingerprint(e["text"]),
                         "source_health": e["source_health"]} for e in entries],
-        "events": [{"id": e["id"], "choice": e["choice"], "attribution": e["attribution"],
-                    "linked_principles": links.get(e["id"], []),
-                    "supersedes_event_ids": e.get("supersedes_event_ids", [])}
-                   for e in state["events"]],
+        "events": [{**{f: events[key].get(f) for f in ("id", "choice", "reason", "attribution")},
+                    "linked_principles": links.get(key, []),
+                    "sources": sorted({i["source_id"] for i in events[key]["evidence"]}),
+                    "supersedes_event_ids": events[key].get("supersedes_event_ids", [])}
+                   for key in view],
     }
 
 
-def task_context(workspace, ids):
-    if not 1 <= len(ids) <= 3:
+def task_context(workspace, ids, question="", project=None):
+    if (not ids and not question.strip()) or len(ids) > 3:
         raise ValueError("Select one to three principles from the index")
-    entries = entries_at(workspace)
+    state = state_at(workspace)
+    entries = entries_at(workspace, state)
+    changes.check(workspace, entries, state)
     lookup = {key: e for e in entries for key in [e["meta"]["id"], *e["meta"]["aliases"]]}
     if any(key not in lookup for key in ids):
         raise ValueError("Unknown principle ID or alias")
@@ -275,13 +316,60 @@ def task_context(workspace, ids):
             lines += [f"Evidence health for {key}: {health.get('status', 'unchecked')}; "
                       f"last verified {health.get('last_verified_at') or 'not recorded'}.", ""]
         lines += [e["body"].strip(), ""]
+    if question.strip():
+        from weekly_review import lookup as find_case
+        case = find_case(workspace, state, question, project)
+        if not ids:
+            return case
+        lines += [case, ""]
     lines += ["If use changes a consequential decision, record the ID, action, reason, and",
               "outcome or correction in the owning project note. L1 collects that registered",
               "note on a later run. Agent compliance is not evidence of a personal belief.", ""]
     return "\n".join(lines)
 
 
-def setup(workspace, registry=None, python=None):
+def registry_text(config):
+    lines = ["# Memory source registry", "",
+             "<!-- Generated from config/repos.json by principle_library.py setup. -->", "",
+             "`config/repos.json` is authoritative. Only maintained projects have documentation workers.",
+             "Observation does not grant write access. Generated views and agent prompts are excluded.",
+             "The collector writes only here. Each worker owns one project and its assigned queue.", ""]
+    for title, repos in (
+            ("Documentation and observation", [r for r in config["repos"] if r.get("maintenance_enabled", True)]),
+            ("Observation only", [r for r in config["repos"] if not r.get("maintenance_enabled", True)]),
+            ("Remote observation only", config.get("remote_repos", []))):
+        if not repos:
+            continue
+        lines += ["## " + title, "", "| Project | Root | Decision notes | Extra output roots |",
+                  "| --- | --- | --- | --- |"]
+        for r in repos:
+            def listing(items):
+                return ", ".join(f"`{p}`" for p in items) or "—"
+            root = (r["host"] + ":" if r.get("host") else "") + r["root"]
+            patterns = r.get("decision_patterns", r.get("patterns", ["**/NOTES.md"]))
+            lines.append(f"| {r['name']} | `{root}` | {listing(patterns)} | {listing(r.get('output_roots', []))} |")
+        lines.append("")
+    lines += ["## Dialogue roots", ""]
+    for p in config.get("dialog_roots", []):
+        lines.append(f"- `{p}`")
+    for r in config.get("remote_repos", []):
+        lines.extend(f"- `{r['host']}:{p}`" for p in r.get("dialog_roots", []))
+    lines += ["", "Only completed human turns in registered projects qualify. Active and archived Codex",
+              "and local Claude Code histories share the same review rules. A direct monthly answer",
+              "may enter through one explicit pointer. Hub reports, tools and agent prompts stay out.",
+              "Reserve capacity for both local providers within the per-project scan limit. Report unclassified",
+              "headers and access gaps. Remote histories require an exporter that verifies each completed turn.",
+              "Information from other providers remains unobserved. A failed SSH read means partial coverage.",
+              "Remote collection is read-only. Never copy a full dialogue into this workspace.", "",
+              "The default manifest roots are `results/` and `output/`. A worker skips embedded repositories.",
+              "An explicit decision path can allow personal observation there without permitting maintenance.",
+              "An agent's note about the effect of guidance is operational feedback, separate from user support.", "",
+              "Read [the task index](principles/INDEX.md) before selecting relevant guidance.",
+              "Run setup after changes to paths or the registry. Generated prompts live in `config/prompts/`.", ""]
+    return "\n".join(lines)
+
+
+def setup(workspace, registry=None, python=None, update_registry_view=False):
     workspace = workspace.resolve()
     config = safe_path(workspace, "config/repos.json")
     if not config.exists() and registry is None:
@@ -289,8 +377,8 @@ def setup(workspace, registry=None, python=None):
     if config.exists() and registry is not None:
         if json.loads(config.read_text()) != json.loads(registry.read_text()):
             raise ValueError("Registry already exists; reconcile it explicitly")
-    registry_text = config.read_text() if config.exists() else registry.read_text()
-    registered = json.loads(registry_text)
+    config_text = config.read_text() if config.exists() else registry.read_text()
+    registered = json.loads(config_text)
     if registered.get("schema_version") != 1 or not isinstance(registered.get("repos"), list):
         raise ValueError("Registry needs schema_version 1 and a repos list")
     names = set()
@@ -303,10 +391,14 @@ def setup(workspace, registry=None, python=None):
             raise ValueError("maintenance_enabled must be boolean")
         names.add(repo["name"])
     # Setup validates existing content before creating or replacing generated files.
-    entries_at(workspace)
+    changes.check(workspace, entries_at(workspace))
     values = {"WORKSPACE": str(workspace), "SKILL_ROOT": str(ROOT),
               "PYTHON": str(Path(python or sys.executable).expanduser().absolute())}
     outputs = {}
+    directory = safe_path(workspace, "REPO_REGISTRY.md")
+    old_view = directory.read_text() if directory.exists() else None
+    if update_registry_view or old_view is None or "<!-- Generated from config/repos.json" in old_view:
+        outputs[directory] = registry_text(registered)
     for name in ("daily-observer.txt", "weekly-review.txt", "task-instructions.md"):
         content = (ROOT / "templates/personal-memory" / name).read_text()
         for key, value in values.items():
@@ -341,8 +433,13 @@ def setup(workspace, registry=None, python=None):
         updated = existing.rstrip() + "\n\n" + block + "\n"
     outputs[guide] = updated
     if not config.exists():
-        outputs[config] = registry_text
+        outputs[config] = config_text
     with workspace_lock(workspace):
+        if (directory in outputs and (directory.read_text() if directory.exists() else None) != old_view or
+                guide.exists() and guide.read_text() != existing or
+                config.exists() and config.read_text() != config_text):
+            raise ValueError("Concurrent guide or registry edit during setup")
+        changes.check(workspace, entries_at(workspace))
         for path, content in outputs.items():
             if not path.exists() or path.read_text() != content:
                 atomic_write_text(path, content)
@@ -379,6 +476,8 @@ def main():
     p = commands.add_parser("setup")
     p.add_argument("--workspace", type=Path, required=True)
     p.add_argument("--registry", type=Path)
+    p.add_argument("--update-registry-view", action="store_true",
+                   help="Replace a custom REPO_REGISTRY.md with the generated view")
     p.add_argument("--python")
     p = commands.add_parser("bind")
     p.add_argument("--workspace", type=Path, required=True)
@@ -390,14 +489,18 @@ def main():
     p.add_argument("--review-packet", type=Path, help="Saved output of review for the evidence inspected")
     p = commands.add_parser("review")
     p.add_argument("--workspace", type=Path, required=True)
+    p.add_argument("--limit", type=int, default=64)
+    p.add_argument("--output", type=Path)
     p = commands.add_parser("task-context")
     p.add_argument("--workspace", type=Path, required=True)
-    p.add_argument("--ids", nargs="+", required=True)
+    p.add_argument("--ids", nargs="+", default=[])
+    p.add_argument("--question", default="")
+    p.add_argument("--project")
     args = parser.parse_args()
     w = args.workspace.resolve()
     try:
         if args.command == "setup":
-            result = setup(w, args.registry, args.python)
+            result = setup(w, args.registry, args.python, args.update_registry_view)
         elif args.command == "bind":
             result = bind(w, args.instructions.expanduser().resolve())
         elif args.command == "sync":
@@ -408,9 +511,16 @@ def main():
                 with workspace_lock(w):
                     result = sync(w, reviewed=args.reviewed, review_packet=packet)
         elif args.command == "review":
-            result = review_packet(w)
+            with workspace_lock(w):
+                result = review_packet(w, args.limit)
+                if args.output:
+                    out = safe_path(w, args.output.resolve())
+                    if out.exists() or not out.is_relative_to(w / "runs"):
+                        raise ValueError("Save the review to a new path inside runs/")
+                    atomic_write_json(out, result)
+                    result = {k: result[k] for k in ("pending_count", "monthly_discussion_due", "missing_findings")}
         else:
-            print(task_context(w, args.ids))
+            print(task_context(w, args.ids, args.question, args.project))
             return
         print(json.dumps(result, indent=2, ensure_ascii=False))
     except (ValueError, OSError, RuntimeError) as exc:

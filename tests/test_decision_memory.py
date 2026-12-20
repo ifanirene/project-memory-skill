@@ -1,5 +1,4 @@
 """Behavior checks for attribution, tail coverage and promotion safety."""
-import copy
 import json
 from pathlib import Path
 import sys

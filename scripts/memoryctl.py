@@ -24,8 +24,13 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Iterable
 
+from repo_scope import owned_path, safe_files
+from sections import sections
+
 
 SCHEMA_VERSION = 1
+WORKER_FILES = 8
+WORKER_CHARS = 64_000
 DEFAULT_PATTERNS = [
     "AGENTS.md",
     "ANALYSIS_INDEX.md",
@@ -47,6 +52,7 @@ QUALITY_ISSUE_TYPES = {
     "lesson_not_distilled",
     "stale_runbook_state",
     "oversized_memory_doc",
+    "repeated_guidance",
 }
 NOTE_REWRITE_BRIEF_FIELDS = {
     "purpose",
@@ -112,7 +118,7 @@ def ensure_workspace(path: Path) -> Path:
 
 def ensure_relative_path(value: str, *, label: str) -> Path:
     path = Path(value)
-    if path.is_absolute() or ".." in path.parts:
+    if not path.parts or path.is_absolute() or ".." in path.parts:
         raise MemoryCtlError(f"{label} must be a safe relative path: {value}")
     return path
 
@@ -215,31 +221,31 @@ def workspace_lock(workspace: Path) -> Iterable[None]:
             os.close(guard_fd)
 
 
-def is_within(path: Path, root: Path) -> bool:
-    try:
-        path.relative_to(root)
-        return True
-    except ValueError:
-        return False
+def repo_root(repo: dict[str, Any]) -> Path:
+    root = Path(repo["root"])
+    if root.is_symlink():
+        raise ValueError(f"Register the canonical repository root: {root}")
+    return root.resolve()
 
 
 def discover_files(repo: dict[str, Any]) -> list[Path]:
-    root = Path(repo["root"]).resolve()
-    patterns = repo.get("patterns", DEFAULT_PATTERNS)
-    found: set[Path] = set()
-    for pattern in patterns:
-        for path in root.glob(pattern):
-            if path.is_symlink() or not path.is_file():
-                continue
-            resolved = path.resolve()
-            if is_within(resolved, root):
-                # An embedded checkout owns its own documentation. Personal
-                # decision intake has a separate, explicitly configured scope.
-                if any((parent / ".git").exists() for parent in resolved.parents
-                       if parent != root and is_within(parent, root)):
-                    continue
-                found.add(resolved)
-    return sorted(found)
+    return safe_files(repo_root(repo), repo.get("patterns", DEFAULT_PATTERNS))
+
+
+def scoped_repos(workspace: Path, name: str | None) -> list[dict[str, Any]]:
+    repos = load_registry(workspace)["repos"]
+    if name is None:
+        return repos
+    canonical = canonical_queue_repo(workspace, name)
+    return [repo for repo in repos if repo["name"] == canonical]
+
+
+def repo_path(repo: dict[str, Any], relative: str) -> Path:
+    name = ensure_relative_path(relative, label="repository path")
+    path = owned_path(repo_root(repo), name)
+    if path is None:
+        raise MemoryCtlError(f"Outside repository or unsafe path: {relative}")
+    return path
 
 
 def memory_quality_metrics(relative_path: str, content: str) -> dict[str, Any]:
@@ -247,7 +253,8 @@ def memory_quality_metrics(relative_path: str, content: str) -> dict[str, Any]:
     dated_headings = sum(
         bool(
             re.search(
-                r"(?:\b20\d{2}[-/]\d{1,2}(?:[-/]\d{1,2})?\b|\b20\d{6}\b)",
+                r"(?:\b20\d{2}[-/]\d{1,2}(?:[-/]\d{1,2})?\b|\b20\d{6}\b|"
+                r"\b[A-Z][a-z]{2,8} \d{1,2},? 20\d{2}\b)",
                 line,
             )
         )
@@ -297,7 +304,22 @@ def memory_quality_metrics(relative_path: str, content: str) -> dict[str, Any]:
         )
     )
 
+    reviews = len(re.findall(r"^#{1,6}\s+cross-document review\b", content, re.I | re.M))
+    prose = [line.strip() for line in lines if len(line.strip()) >= 80
+             and not line.lstrip().startswith(("|", "#"))]
+    duplicates = len(prose) - len(set(prose))
+    # Routing signals only. Inspect the passage before inferring any defect.
+    exception = bool(re.search(
+        r"\b(?:withdrawn?|retracted|contradic\w+|supersede[sd]?|correction|"
+        r"do not (?:rerun|use|claim)|missing (?:input|manifest)|cannot reproduce|"
+        r"changed (?:the )?(?:claim|decision|conclusion)|user (?:chose|rejected))\b",
+        content, re.I,
+    ))
     reasons: list[str] = []
+    if (reviews > 1 or duplicates >= 2) and (
+        relative_path.endswith("NOTES.md") or relative_path == "docs/LESSONS.md"
+    ):
+        reasons.append("repeated_guidance")
     if relative_path.endswith("NOTES.md"):
         if dated_headings >= 3:
             reasons.append("notes_chronology_drift")
@@ -313,6 +335,9 @@ def memory_quality_metrics(relative_path: str, content: str) -> dict[str, Any]:
 
     return {
         "line_count": len(lines),
+        "cross_document_reviews": reviews,
+        "repeated_prose_lines": duplicates,
+        "possible_exception": exception,
         "dated_heading_count": dated_headings,
         "dated_bullet_count": dated_bullets,
         "typed_lesson_count": typed_lessons,
@@ -323,6 +348,8 @@ def memory_quality_metrics(relative_path: str, content: str) -> dict[str, Any]:
 
 def git_provenance(repo_name: str, root: Path) -> dict[str, Any]:
     base = {"repo": repo_name, "root": str(root)}
+    if not (root / ".git").exists() or (root / ".git").is_symlink():
+        return {**base, "is_git_worktree": False}
     inside = subprocess.run(
         ["git", "-C", str(root), "rev-parse", "--is-inside-work-tree"],
         text=True,
@@ -345,7 +372,8 @@ def git_provenance(repo_name: str, root: Path) -> dict[str, Any]:
         check=False,
     )
     status = subprocess.run(
-        ["git", "-C", str(root), "status", "--porcelain=v1", "-z"],
+        ["git", "--no-optional-locks", "-C", str(root), "status", "--porcelain=v1",
+         "-z", "--ignore-submodules=all"],
         capture_output=True,
         check=False,
     )
@@ -358,22 +386,40 @@ def git_provenance(repo_name: str, root: Path) -> dict[str, Any]:
     }
 
 
-def file_record(repo_name: str, root: Path, path: Path, max_chars: int) -> dict[str, Any]:
+def file_record(repo_name: str, root: Path, path: Path, max_chars: int,
+                progress: dict | None = None) -> dict[str, Any]:
+    if owned_path(root, path) is None or not path.is_file():
+        raise MemoryCtlError(f"Unsafe or missing source: {path}")
     data = path.read_bytes()
     decoded = data.decode("utf-8", errors="replace")
-    truncated = len(decoded) > max_chars
-    content = decoded[:max_chars]
+    sha = sha256_bytes(data)
     relative = path.relative_to(root).as_posix()
-    source_id = sha256_bytes(f"{repo_name}:{relative}".encode())[:20]
-    stat = path.stat()
+    key = f"{repo_name}:{relative}"
+    content = decoded[:max_chars]
+    record = {}
+    if len(decoded) > max_chars and progress is not None:
+        # Carry only an exact reviewed prefix. On a changed tail, require a
+        # reviewer to check effects on earlier judgments before accepting it.
+        previous = progress
+        parts = sections(decoded, max_chars)
+        hashes = previous.get("reviewed", [])
+        if hashes != [s["sha256"] for s in parts[:len(hashes)]] or len(hashes) >= len(parts):
+            hashes = []
+        part = parts[len(hashes)]
+        content = decoded[part["start"]:part["end"]]
+        record["section"] = dict(part, total=len(parts), reviewed=hashes,
+                                 prior_review=previous.get("review") if hashes else None,
+                                 check_dependencies=bool(hashes and previous.get("sha256") != sha))
+        key += f":{sha}:{part['index']}:{part['sha256']}"
     return {
-        "source_id": source_id,
+        **record,
+        "source_id": sha256_bytes(key.encode())[:20],
         "repo": repo_name,
         "relative_path": relative,
-        "sha256": sha256_bytes(data),
-        "mtime_ns": stat.st_mtime_ns,
-        "size": stat.st_size,
-        "truncated": truncated,
+        "sha256": sha,
+        "mtime_ns": path.stat().st_mtime_ns,
+        "size": len(data),
+        "truncated": len(decoded) > max_chars and not record,
         "quality_metrics": memory_quality_metrics(relative, decoded),
         "content": content,
     }
@@ -407,25 +453,25 @@ def cursor_digest(cursor: dict[str, Any]) -> str:
 
 def command_doctor(args: argparse.Namespace) -> int:
     workspace = ensure_workspace(args.workspace)
-    registry = load_registry(workspace)
+    repos = scoped_repos(workspace, getattr(args, "repo", None))
     problems: list[str] = []
     print(f"Collector workspace: {workspace}")
 
-    for repo in registry["repos"]:
-        root = Path(repo["root"]).resolve()
-        if not root.is_dir():
-            problems.append(f"{repo['name']}: missing root {root}")
-            continue
+    for repo in repos:
         try:
+            root = repo_root(repo)
+            if not root.is_dir():
+                problems.append(f"{repo['name']}: missing root {root}")
+                continue
             files = discover_files(repo)
             if files:
                 files[0].open("rb").close()
             print(f"[READ OK] {repo['name']}: {root} ({len(files)} memory files)")
-        except OSError as exc:
+        except (OSError, ValueError) as exc:
             problems.append(f"{repo['name']}: cannot read monitored files: {exc}")
 
     try:
-        test_path = workspace / "state" / ".memoryctl-write-test"
+        test_path = workspace / "state" / f".memoryctl-write-test-{uuid.uuid4().hex}"
         atomic_write_text(test_path, "ok\n")
         test_path.unlink()
         print(f"[WRITE OK] {workspace}")
@@ -439,134 +485,274 @@ def command_doctor(args: argparse.Namespace) -> int:
     return 0
 
 
+def next_candidates(repo, cursor, audit, args):
+    """Hash all monitored documents. Keep only pending versions in memory."""
+    root = repo_root(repo)
+    if not root.is_dir():
+        raise MemoryCtlError(f"Repository unavailable: {root}")
+    requested = {repo_path(repo, p) for p in (getattr(args, "path", None) or [])}
+    files = set(discover_files(repo))
+    if requested - files:
+        raise MemoryCtlError(f"Missing or unregistered document: {sorted(requested - files)}")
+    pending = []
+    for path in sorted(requested or files):
+        key = f"{repo['name']}::{path.relative_to(root)}"
+        progress = cursor.get("sections", {}).get(key, {}) if args.sections else None
+        record = file_record(repo["name"], root, path, args.max_chars, progress)
+        previous = cursor["files"].get(key, {})
+        if record["sha256"] != previous.get("sha256"):
+            reason = "changed"
+        elif (args.quality_audit_files and record["quality_metrics"]["review_reasons"]
+              and record["sha256"] != audit["files"].get(key, {}).get("sha256")):
+            reason = "quality_audit"
+        else:
+            continue
+        record.update(cursor_key=key, collection_reason=reason,
+                      growth_bytes=record["size"] - previous["size"] if "size" in previous else None)
+        pending.append(record)
+    return pending
+
+
+def newest(record):
+    return -record["mtime_ns"], record["cursor_key"]
+
+
+def backlog(record):
+    """Use the second slot for unfinished reads and older quality or exception checks."""
+    metrics = record["quality_metrics"]
+    lower = set(Path(record["relative_path"].lower()).parts)
+    return (not record.get("section", {}).get("reviewed"),
+            bool(lower & {"retained", "archive", "backups", "snapshots"}),
+            not (metrics["review_reasons"] or metrics["possible_exception"]),
+            not record["relative_path"].endswith("NOTES.md"),
+            record["mtime_ns"], record["cursor_key"])
+
+
+def select_sources(pending, args, cursor):
+    eligible = [s for s in pending if not s["truncated"]]
+    changed = [s for s in eligible if s["collection_reason"] == "changed"]
+    quality = sorted((s for s in eligible if s["collection_reason"] == "quality_audit"),
+                     key=lambda s: s["cursor_key"])
+    by_repo, families, grouped = {}, set(), []
+    for s in sorted(changed, key=newest):
+        path = "/" + s["relative_path"]
+        family = (s["repo"], path.partition("/runs/")[0])
+        if "/runs/" in path and not s["quality_metrics"]["possible_exception"] and not s.get("section"):
+            if family in families:
+                grouped.append(s)
+                continue
+            families.add(family)
+        by_repo.setdefault(s["repo"], []).append(s)
+
+    # Visit each repo before a second turn. Break tight budgets by last service.
+    last = {}
+    for key, value in cursor["files"].items():
+        name = key.partition("::")[0]
+        last[name] = max(last.get(name, ""), value.get("processed_at", ""))
+    selected = [by_repo[k][0] for k in sorted(by_repo, key=lambda k: last.get(k, ""))]
+    others = [s for entries in by_repo.values() for s in entries[1:]]
+    if args.repo and not getattr(args, "path", None):
+        # Two primary reads. Use spare space for one family of short routine
+        # variants. Each child still gets its own source ID and review.
+        rest = sorted(others + grouped + quality, key=backlog)
+        selected.extend(rest[:2 - len(selected)])
+        budget = 2 * args.max_chars - sum(len(s["content"]) for s in selected)
+        family = None
+        for s in rest:
+            parent, marker, _ = ("/" + s["relative_path"]).partition("/runs/")
+            if (len(selected) >= args.max_files or not marker or s in selected
+                    or (family is not None and parent != family)
+                    or s.get("section") or s["quality_metrics"]["possible_exception"]
+                    or s["quality_metrics"]["review_reasons"] or len(s["content"]) > budget):
+                continue
+            family = parent
+            budget -= len(s["content"])
+            selected.append(s)
+        return selected[:args.max_files]
+    available = max(args.max_files - len(selected), 0)
+    reserved = min(args.quality_audit_files, available, len(quality))
+    selected.extend(quality[:reserved])
+    selected.extend(sorted(others, key=newest))
+    selected.extend(sorted(grouped, key=newest))
+    return selected[:args.max_files]
+
+
+def run_id():
+    return f"{utc_now().strftime('%Y%m%dT%H%M%SZ')}-{uuid.uuid4().hex[:8]}"
+
+
+def command_inventory(args):
+    """Friday routing only. No source is acknowledged or queued here."""
+    workspace = ensure_workspace(args.workspace)
+    data = {"run_id": run_id(), "created_at": utc_now().isoformat(), "repos": {}}
+    with workspace_lock(workspace):
+        cursor, audit = current_cursor(workspace), current_quality_audit(workspace)
+    for repo in load_registry(workspace)["repos"]:
+        name = repo["name"]
+        try:
+            pending = next_candidates(repo, cursor, audit, args)
+            selected = select_sources(pending, args, cursor)
+            data["repos"][name] = {
+                "changed": sum(s["collection_reason"] == "changed" for s in pending),
+                "quality": sum(s["collection_reason"] == "quality_audit" for s in pending),
+                "candidates": [{
+                    "relative_path": s["relative_path"], "sha256": s["sha256"],
+                    "growth_bytes": s["growth_bytes"], "mtime_ns": s["mtime_ns"],
+                    "signals": s["quality_metrics"]["review_reasons"],
+                    "possible_exception": s["quality_metrics"]["possible_exception"],
+                    "section": s.get("section", {}).get("index"),
+                } for s in selected],
+            }
+        except (MemoryCtlError, OSError, ValueError) as exc:
+            data["repos"][name] = {"unavailable": str(exc)}
+    out = workspace / "logs" / "runs" / f"{data['run_id']}_weekly-inventory.json"
+    atomic_write_json(out, data)
+    print(out)
+    for name, row in data["repos"].items():
+        print(name, row.get("unavailable") or
+              f"changed={row.get('changed')} quality={row.get('quality')} candidates={len(row.get('candidates', []))}")
+    return int(any("unavailable" in row for row in data["repos"].values()))
+
+
+def weekly_route(workspace, name, sources):
+    # A worker may precede this week's inventory. Its local scan remains usable.
+    path = max((workspace / "logs/runs").glob("*_weekly-inventory.json"), default=None)
+    if path is None:
+        return "missing"
+    try:
+        data = read_json(path)
+        stamp = datetime.fromisoformat(data["created_at"]).astimezone()
+        if stamp.isocalendar()[:2] != utc_now().astimezone().isocalendar()[:2]:
+            return "missing this week"
+        row = data["repos"][name]
+        if "unavailable" in row:
+            return "unavailable"
+        planned = [(s["relative_path"], s["sha256"], s["section"]) for s in row["candidates"]]
+        actual = [(s["relative_path"], s["sha256"], s.get("section", {}).get("index")) for s in sources]
+        return "matched" if planned == actual else "changed since inventory"
+    except (MemoryCtlError, KeyError, TypeError, ValueError):
+        return "invalid"
+
+
+def audit_inputs(repo, audit, workspace):
+    """Worker-only change detector. This never establishes schema or file validity."""
+    from validate_analysis_manifest import discover
+
+    root = repo_root(repo)
+    skipped = []
+    paths = discover(root, repo.get("output_roots", []), skipped)
+    names = ["AGENTS.md", ".gitignore", "ANALYSIS_INDEX.md", "docs/LESSONS.md"]
+    docs = safe_files(root, names, skipped)
+    inputs = {}
+    for path in paths + docs:
+        if owned_path(root, path) is None or not path.is_file():
+            raise MemoryCtlError(f"Audit path changed: {path}")
+        inputs[str(path.relative_to(root))] = sha256_bytes(path.read_bytes())
+    checks = ("bootstrap_repo_memory.py", "validate_analysis_manifest.py",
+              "verify_manifest_files.py", "repo_scope.py")
+    known = read_json(workspace / "config/manifest-issues.json", {}).get("repos", {}).get(repo["name"])
+    digest = cursor_digest({
+        "hashes": inputs, "excluded": sorted(map(str, skipped)),
+        "output_roots": repo.get("output_roots", []), "known": known,
+        "tools": [sha256_bytes(Path(__file__).with_name(tool).read_bytes()) for tool in checks],
+    })
+    previous = audit.get("checks", {}).get(repo["name"], {})
+    return {"digest": digest, "manifest_count": len(paths), "excluded": len(skipped),
+            "known_issues": bool(known),
+            "changed": previous.get("digest") != digest,
+            "previous": previous.get("result")}
+
+
+def scoped_digest(state, name):
+    if not name:
+        return cursor_digest(state)
+    return cursor_digest({section: {k: v for k, v in state.get(section, {}).items()
+                                    if k.startswith(name + "::") or k == name}
+                          for section in ("files", "sections", "checks")})
+
+
+def run_file(workspace, path):
+    """Do not let a worker read outside its hub or replace its canonical state."""
+    candidate = owned_path(workspace, path.expanduser().absolute())
+    if candidate is None or candidate == workspace:
+        raise MemoryCtlError("Keep packets and proposals inside the collector workspace")
+    if candidate.relative_to(workspace).parts[0].lower() in {
+        "state", "config", "principles", "observations", "reflections", "axioms", "mirrors",
+    } or candidate.suffix != ".json":
+        raise MemoryCtlError("Use a JSON run file separate from canonical state")
+    return candidate
+
+
 def command_collect(args: argparse.Namespace) -> int:
     workspace = ensure_workspace(args.workspace)
-    output = args.output.expanduser().resolve()
-    if not is_within(output, workspace):
-        raise MemoryCtlError("Collection packets must be written inside the collector workspace")
-    registry = load_registry(workspace)
-
+    output = run_file(workspace, args.output)
+    if args.path and not args.repo:
+        raise MemoryCtlError("--path requires --repo")
+    repos = scoped_repos(workspace, args.repo)
+    name = repos[0]["name"] if args.repo else None
+    args.sections = bool(name or args.sections)
+    args.max_files = args.max_files or (WORKER_FILES if name else 24)
+    args.max_chars = args.max_chars or (WORKER_CHARS if name else 30_000)
     with workspace_lock(workspace):
         cursor = current_cursor(workspace)
         quality_audit = current_quality_audit(workspace)
-        changed: list[dict[str, Any]] = []
-        quality_pending: list[dict[str, Any]] = []
-        repo_provenance: list[dict[str, Any]] = []
-        for repo in registry["repos"]:
-            root = Path(repo["root"]).resolve()
-            repo_provenance.append(git_provenance(repo["name"], root))
-            for path in discover_files(repo):
-                record = file_record(repo["name"], root, path, args.max_chars)
-                cursor_key = f"{repo['name']}::{record['relative_path']}"
-                previous = cursor["files"].get(cursor_key, {})
-                record["cursor_key"] = cursor_key
-                if previous.get("sha256") != record["sha256"]:
-                    record["collection_reason"] = "changed"
-                    changed.append(record)
-                    continue
-                quality_previous = quality_audit["files"].get(cursor_key, {})
-                if (
-                    args.quality_audit_files
-                    and record["quality_metrics"]["review_reasons"]
-                    and quality_previous.get("sha256") != record["sha256"]
-                ):
-                    record["collection_reason"] = "quality_audit"
-                    quality_pending.append(record)
-
-        changed.sort(key=lambda item: (-item["mtime_ns"], item["repo"], item["relative_path"]))
-        quality_pending.sort(
-            key=lambda item: (item["repo"], item["relative_path"])
-        )
-        changed_oversized = [item for item in changed if item["truncated"]]
-        changed_eligible = [item for item in changed if not item["truncated"]]
-        quality_oversized = [
-            item for item in quality_pending if item["truncated"]
-        ]
-        quality_eligible = [
-            item for item in quality_pending if not item["truncated"]
-        ]
-        quality_take = min(
-            args.quality_audit_files, args.max_files, len(quality_eligible)
-        )
-        changed_take = min(args.max_files - quality_take, len(changed_eligible))
-        sources = changed_eligible[:changed_take] + quality_eligible[:quality_take]
-        remaining_changed = (
-            len(changed_eligible) - changed_take + len(changed_oversized)
-        )
-        remaining_quality = (
-            len(quality_eligible) - quality_take + len(quality_oversized)
-        )
-        oversized = changed_oversized + quality_oversized
-        packet = {
-            "schema_version": SCHEMA_VERSION,
-            "run_id": f"{utc_now().strftime('%Y%m%dT%H%M%SZ')}-{uuid.uuid4().hex[:8]}",
-            "created_at": utc_now().isoformat(),
-            "collector_workspace": str(workspace),
-            "cursor_snapshot_sha256": cursor_digest(cursor),
-            "quality_audit_snapshot_sha256": cursor_digest(quality_audit),
-            "quality_audit_enabled": bool(args.quality_audit_files),
-            "repo_provenance": repo_provenance,
-            "remaining_changed_files": remaining_changed,
-            "remaining_quality_audit_files": remaining_quality,
-            "quality_audit_source_count": quality_take,
-            "sources": sources,
-            "deferred_oversized_sources": [
-                {key: value for key, value in item.items() if key != "content"}
-                for item in oversized
-            ],
-            "llm_contract": {
-                "repo_provenance": (
-                    "Dirty main worktrees remain eligible. Read the current target "
-                    "before rewriting memory docs and leave unrelated files alone. "
-                    "Treat detached or non-main worktrees as provisional."
-                ),
-                "memory_quality": {
-                    "review_every_notes_or_lessons_source": True,
-                    "issue_types": sorted(QUALITY_ISSUE_TYPES),
-                    "rule": (
-                        "Line count and dates trigger review, not automatic cleanup. "
-                        "Queue an issue only when current run, trust, checks, traps, "
-                        "or canonical provenance are hard to find."
-                    ),
-                    "quality_item_required": ["quality_evidence"],
-                    "note_cleanup_required": ["rewrite_brief"],
-                },
-                "processed_source_ids": "List every source_id in this packet exactly once.",
-                "candidates": {
-                    "required": ["statement", "scope", "confidence", "source_ids", "rationale"],
-                    "scope_values": sorted(ALLOWED_SCOPES),
-                    "confidence_values": sorted(ALLOWED_CONFIDENCE),
-                },
-                "maintenance_items": {
-                    "required": [
-                        "repo",
-                        "issue_type",
-                        "suggested_target",
-                        "source_ids",
-                        "rationale",
-                        "protected_information",
-                    ],
-                    "protected_information": {
-                        "impact_values": ["none", "possible", "confirmed"],
-                        "note": "AGENTS.md changes with possible or confirmed impact require explicit permission before resolution.",
-                    },
-                },
+        _, queue = load_queue(workspace)
+    pending = [s for repo in repos for s in next_candidates(repo, cursor, quality_audit, args)]
+    sources = select_sources(pending, args, cursor)
+    oversized = [s for s in pending if s["truncated"]]
+    done = {s["source_id"] for s in sources
+            if not s.get("section") or s["section"]["index"] == s["section"]["total"]}
+    remaining = [s for s in pending if s["source_id"] not in done]
+    remaining_changed = sum(s["collection_reason"] == "changed" for s in remaining)
+    remaining_quality = len(remaining) - remaining_changed
+    refs = [{k: v for k, v in item.items() if k in {
+        "idempotency_key", "issue_type", "status", "suggested_target", "owning_run_id", "variant"}}
+        for item in queue["items"] if item.get("repo") == name
+        and item.get("status") in {"open", "deferred", "claimed"}]
+    packet = {
+        "schema_version": SCHEMA_VERSION,
+        "run_id": run_id(),
+        "created_at": utc_now().isoformat(),
+        "collector_workspace": str(workspace),
+        "repo": name,
+        "max_chars": args.max_chars,
+        "sections": args.sections,
+        "cursor_snapshot_sha256": scoped_digest(cursor, name),
+        "quality_audit_snapshot_sha256": scoped_digest(quality_audit, name),
+        "quality_audit_enabled": bool(args.quality_audit_files),
+        "repo_provenance": [git_provenance(r["name"], repo_root(r)) for r in repos],
+        "remaining_changed_files": remaining_changed,
+        "remaining_quality_audit_files": remaining_quality,
+        "quality_audit_source_count": sum(s["collection_reason"] == "quality_audit" for s in sources),
+        "sources": sources,
+        "deferred_oversized_sources": [
+            {key: value for key, value in item.items() if key != "content"} for item in oversized
+        ],
+        "llm_contract": {
+            "repo_provenance": "Dirty main worktrees remain eligible. Recheck targeted files. Keep other work.",
+            "processed_source_ids": "Every source exactly once. Read the given section in context.",
+            "memory_quality": {
+                "reviews": "For each scoped note and lesson, key by source_id with findability and duplication.",
+                "issue_types": sorted(QUALITY_ISSUE_TYPES),
+                "changed_tail": "If section.check_dependencies, report dependencies on earlier judgments.",
+                "rule": "Queue concrete risk or redundancy only. Include quality_evidence and NOTES.md rewrite_brief.",
             },
-        }
-        atomic_write_json(output, packet)
-    print(f"Wrote {len(packet['sources'])} sources to {output}")
-    if remaining_changed:
-        print(
-            f"Deferred {remaining_changed} changed sources to a later bounded run"
-        )
-    if remaining_quality:
-        print(
-            f"Deferred {remaining_quality} quality-audit sources to a later bounded run"
-        )
+            "candidates": "Empty for --repo. Central candidates need statement, scope, confidence, source_ids, rationale.",
+            "maintenance_items": ["repo", "issue_type", "suggested_target", "source_ids", "rationale",
+                                  "protected_information.impact (none, possible, confirmed)"],
+        },
+    }
+    if name:
+        packet.update(queue=refs, output_roots=repos[0].get("output_roots", []),
+                      targeted=bool(args.path))
+        if not args.path:
+            packet.update(inventory=weekly_route(workspace, name, sources),
+                          audit_inputs=audit_inputs(repos[0], quality_audit, workspace))
+    atomic_write_json(output, packet)
+    print(f"Wrote {len(sources)} sources to {output}. Still pending after full review of these slices: "
+          f"{remaining_changed} changed, {remaining_quality} legacy.")
     if oversized:
-        print(
-            f"Deferred {len(oversized)} oversized sources; rerun with a larger --max-chars"
-        )
+        print(f"Deferred {len(oversized)} oversized sources. Use --sections for bounded review.")
     return 0
 
 
@@ -586,8 +772,69 @@ def validate_target(target: str) -> None:
         raise MemoryCtlError(f"Maintenance target is outside the doc allowlist: {target}")
 
 
+def verify_packet(workspace, packet, repo_name, proposal):
+    if packet.get("collector_workspace") != str(workspace):
+        raise MemoryCtlError("Packet belongs to another workspace")
+    if not re.fullmatch(r"\d{8}T\d{6}Z-[0-9a-f]{8}", packet.get("run_id", "")):
+        raise MemoryCtlError("Invalid collector run ID")
+    repos = {r["name"]: r for r in scoped_repos(workspace, repo_name)}
+    name = next(iter(repos)) if repo_name else None
+    if packet.get("repo") != name or {p["repo"]: p["root"] for p in packet["repo_provenance"]} != {
+        k: str(repo_root(v)) for k, v in repos.items()
+    }:
+        raise MemoryCtlError("Repository scope changed. Recollect with matching --repo")
+    cursor, audit = current_cursor(workspace), current_quality_audit(workspace)
+    if scoped_digest(cursor, name) != packet["cursor_snapshot_sha256"]:
+        raise MemoryCtlError("Collector cursor changed after packet creation. Recollect before applying")
+    if scoped_digest(audit, name) != packet["quality_audit_snapshot_sha256"]:
+        raise MemoryCtlError("Quality-audit state changed. Recollect before applying")
+    if packet.get("content_scrubbed_after_apply"):
+        raise MemoryCtlError("Packet already applied")
+    if name and proposal.get("candidates"):
+        raise MemoryCtlError("Repo workers cannot create central observations")
+    if "audit" in proposal:
+        if not name or not isinstance(proposal["audit"], str) or not proposal["audit"].strip():
+            raise MemoryCtlError("A worker audit needs a completed check result")
+        if packet.get("targeted") or "audit_inputs" not in packet:
+            raise MemoryCtlError("A targeted --path review does not attest to a repository-wide audit")
+        if packet["audit_inputs"] != audit_inputs(repos[name], audit, workspace):
+            raise MemoryCtlError("Audit inputs changed. Recollect before recording results")
+
+    files, seen = {}, set()
+    for source in packet["sources"]:
+        owner, relative = source["repo"], source["relative_path"]
+        if owner not in repos:
+            raise MemoryCtlError("Source does not belong to the requested repository")
+        path = repo_path(repos[owner], relative)
+        if owner not in files:
+            files[owner] = set(discover_files(repos[owner]))
+        key = f"{owner}::{relative}"
+        if path not in files[owner] or key != source["cursor_key"] or key in seen:
+            raise MemoryCtlError(f"Missing, duplicate or unregistered source: {key}")
+        seen.add(key)
+        progress = cursor.get("sections", {}).get(key, {}) if packet["sections"] else None
+        actual = file_record(owner, repo_root(repos[owner]), path,
+                             packet["max_chars"], progress)
+        if (actual["truncated"] or actual.get("section") != source.get("section")
+                or any(source.get(k) != v for k, v in actual.items())):
+            raise MemoryCtlError(f"Source changed or packet altered: {key}")
+        review = proposal.get("reviews", {}).get(source["source_id"])
+        if actual.get("section", {}).get("check_dependencies"):
+            if (not isinstance(review, dict) or not isinstance(review.get("dependencies"), str)
+                    or not review["dependencies"].strip()):
+                raise MemoryCtlError(f"Record the check of earlier section dependencies: {key}")
+        if name and (path.name == "NOTES.md" or relative == "docs/LESSONS.md"):
+            if not isinstance(review, dict) or not all(
+                isinstance(review.get(k), str) and review[k].strip()
+                for k in ("findability", "duplication")
+            ):
+                raise MemoryCtlError(f"Report findability and duplication separately: {key}")
+    return repos
+
+
 def validate_proposal(
-    workspace: Path, packet: dict[str, Any], proposal: dict[str, Any]
+    workspace: Path, packet: dict[str, Any], proposal: dict[str, Any],
+    repo_name: str | None = None,
 ) -> None:
     if packet.get("schema_version") != SCHEMA_VERSION:
         raise MemoryCtlError("Unsupported packet schema version")
@@ -596,8 +843,15 @@ def validate_proposal(
     if proposal.get("run_id") != packet.get("run_id"):
         raise MemoryCtlError("Proposal run_id does not match packet run_id")
 
-    source_ids = {source["source_id"] for source in packet.get("sources", [])}
+    repos = verify_packet(workspace, packet, repo_name, proposal)
+    refs = {source["source_id"]: source for source in packet.get("sources", [])}
+    if len(refs) != len(packet["sources"]):
+        raise MemoryCtlError("Duplicate source ID")
+    source_ids = set(refs)
     processed = proposal.get("processed_source_ids")
+    reviews = proposal.get("reviews", {})
+    if not isinstance(reviews, dict) or not reviews.keys() <= source_ids:
+        raise MemoryCtlError("Review only the current packet sources")
     if not isinstance(processed, list) or len(processed) != len(set(processed)):
         raise MemoryCtlError("processed_source_ids must be a unique list")
     if set(processed) != source_ids:
@@ -618,24 +872,38 @@ def validate_proposal(
             raise MemoryCtlError("Each candidate needs source_ids")
         if not set(candidate_sources).issubset(source_ids):
             raise MemoryCtlError("Candidate cites an unknown source_id")
-        if not isinstance(candidate.get("rationale"), str):
+        if not isinstance(candidate.get("rationale"), str) or not candidate["rationale"].strip():
             raise MemoryCtlError("Each candidate needs a rationale")
 
-    registry = load_registry(workspace)
-    repo_names = {repo["name"] for repo in registry["repos"]}
     _, queue = load_queue(workspace)
     for item in proposal.get("maintenance_items", []):
-        if not isinstance(item, dict) or item.get("repo") not in repo_names:
+        if not isinstance(item, dict) or item.get("repo") not in repos:
             raise MemoryCtlError("Maintenance item cites an unknown repo")
         validate_target(item.get("suggested_target", ""))
+        target = item["suggested_target"]
+        if Path(target).as_posix() != target:
+            raise MemoryCtlError("Use the canonical target path")
+        repo_path(repos[item["repo"]], target)
+        if "variant" in item and (not isinstance(item["variant"], str) or not item["variant"].strip()):
+            raise MemoryCtlError("A variant requires a non-empty identifier")
+        if {"status", "disposition", "owning_run_id", "permission_source",
+            "status_history", "idempotency_key", "sources"} & item.keys():
+            raise MemoryCtlError("Only the controller can set queue state")
         item_sources = item.get("source_ids")
         if not isinstance(item_sources, list) or not item_sources:
             raise MemoryCtlError("Maintenance item needs source_ids")
         if not set(item_sources).issubset(source_ids):
             raise MemoryCtlError("Maintenance item cites an unknown source_id")
-        if not isinstance(item.get("issue_type"), str) or not item["issue_type"]:
+        for sid in item_sources:
+            source = refs[sid]
+            if source["repo"] != item["repo"]:
+                raise MemoryCtlError("Maintenance sources must belong to the target repository")
+            part = source.get("section")
+            if part and part["index"] != part["total"]:
+                raise MemoryCtlError("Finish the remaining sections before proposing edits")
+        if not isinstance(item.get("issue_type"), str) or not item["issue_type"].strip():
             raise MemoryCtlError("Maintenance item needs issue_type")
-        if not isinstance(item.get("rationale"), str):
+        if not isinstance(item.get("rationale"), str) or not item["rationale"].strip():
             raise MemoryCtlError("Maintenance item needs rationale")
         override = item.get("requeue_closed_item")
         override_evidence = item.get("requeue_evidence")
@@ -689,9 +957,9 @@ def validate_proposal(
 
 def command_validate(args: argparse.Namespace) -> int:
     workspace = ensure_workspace(args.workspace)
-    packet = read_json(args.packet.expanduser().resolve())
-    proposal = read_json(args.proposal.expanduser().resolve())
-    validate_proposal(workspace, packet, proposal)
+    packet = read_json(run_file(workspace, args.packet))
+    proposal = read_json(run_file(workspace, args.proposal))
+    validate_proposal(workspace, packet, proposal, getattr(args, "repo", None))
     print("Proposal is valid")
     return 0
 
@@ -734,23 +1002,14 @@ def queue_issue_identity(workspace: Path, item: dict[str, Any]) -> dict[str, str
 
 def command_apply(args: argparse.Namespace) -> int:
     workspace = ensure_workspace(args.workspace)
-    packet = read_json(args.packet.expanduser().resolve())
-    proposal = read_json(args.proposal.expanduser().resolve())
+    packet_path = run_file(workspace, args.packet)
+    packet = read_json(packet_path)
+    proposal = read_json(run_file(workspace, args.proposal))
 
     with workspace_lock(workspace):
-        validate_proposal(workspace, packet, proposal)
+        validate_proposal(workspace, packet, proposal, getattr(args, "repo", None))
         cursor = current_cursor(workspace)
-        if cursor_digest(cursor) != packet.get("cursor_snapshot_sha256"):
-            raise MemoryCtlError(
-                "Collector cursor changed after packet creation; recollect before applying"
-            )
         quality_audit = current_quality_audit(workspace)
-        quality_snapshot = packet.get("quality_audit_snapshot_sha256")
-        if quality_snapshot and cursor_digest(quality_audit) != quality_snapshot:
-            raise MemoryCtlError(
-                "Quality-audit state changed after packet creation; recollect before applying"
-            )
-
         now = utc_now()
         run_id = packet["run_id"]
         sources_by_id = {source["source_id"]: source for source in packet["sources"]}
@@ -781,25 +1040,35 @@ def command_apply(args: argparse.Namespace) -> int:
             / "repo_events"
             / f"{now.strftime('%Y-%m')}.jsonl"
         )
-        if observation_records:
-            append_jsonl_atomic(observations_path, observation_records)
-
         queue_path, queue = load_queue(workspace)
         existing_keys = {item.get("idempotency_key") for item in queue["items"]}
         dismissed = [item for item in queue["items"]
                      if item.get("status") == "rejected"
                      and item.get("disposition") == "user_waived_historical"]
-        suppressed_items = []
+        suppressed_items, existing_debt = [], []
+        queue_size = len(queue["items"])
         for item in proposal.get("maintenance_items", []):
             identity = queue_issue_identity(workspace, item)
             matching_waivers = [closed for closed in dismissed
-                               if queue_issue_identity(workspace, closed) == identity]
+                               if closed["repo"] == identity["repo"]
+                               and queue_issue_identity(workspace, closed) == identity]
             if matching_waivers and not item.get("requeue_closed_item"):
                 suppressed_items.append({
                     **identity,
                     "dismissed_item_ids": [closed["idempotency_key"]
                                            for closed in matching_waivers],
                 })
+                continue
+            # Active and deferred issues survive a note rewrite. A different
+            # named analytical variant can still require a distinct assessment.
+            prior = next((q for q in queue["items"]
+                          if q.get("status") in {"open", "claimed", "deferred"}
+                          and q.get("repo") == identity["repo"]
+                          and q.get("issue_type", "").strip() == identity["issue_type"]
+                          and q.get("suggested_target") == identity["suggested_target"]
+                          and q.get("variant", "").strip() == item.get("variant", "").strip()), None)
+            if prior:
+                existing_debt.append(prior["idempotency_key"])
                 continue
             key_payload = {
                 "repo": item["repo"],
@@ -813,6 +1082,8 @@ def command_apply(args: argparse.Namespace) -> int:
                     for source_id in item["source_ids"]
                 ),
             }
+            if "variant" in item:
+                key_payload["variant"] = item["variant"].strip()
             if item.get("requeue_closed_item"):
                 key_payload["requeue_closed_item"] = item["requeue_closed_item"]
                 key_payload["requeue_evidence"] = item["requeue_evidence"]
@@ -842,8 +1113,22 @@ def command_apply(args: argparse.Namespace) -> int:
             )
             existing_keys.add(key)
 
+        if "audit" in proposal:
+            quality_audit.setdefault("checks", {})[packet["repo"]] = {
+                "digest": packet["audit_inputs"]["digest"], "result": proposal["audit"], "run_id": run_id,
+            }
+        partial = 0
         for source_id in proposal["processed_source_ids"]:
             source = sources_by_id[source_id]
+            part = source.get("section")
+            if part and part["index"] < part["total"]:
+                cursor.setdefault("sections", {})[source["cursor_key"]] = {
+                    "sha256": source["sha256"], "reviewed": part["reviewed"] + [part["sha256"]],
+                    "review": proposal.get("reviews", {}).get(source_id), "run_id": run_id,
+                }
+                partial += 1
+                continue
+            cursor.get("sections", {}).pop(source["cursor_key"], None)
             cursor["files"][source["cursor_key"]] = {
                 "sha256": source["sha256"],
                 "mtime_ns": source["mtime_ns"],
@@ -863,18 +1148,22 @@ def command_apply(args: argparse.Namespace) -> int:
                     "metrics": source["quality_metrics"],
                 }
 
-        atomic_write_json(queue_path, queue)
+        if observation_records:
+            append_jsonl_atomic(observations_path, observation_records)
+        if len(queue["items"]) != queue_size or not queue_path.exists():
+            atomic_write_json(queue_path, queue)
+        atomic_write_json(workspace / "state" / "quality_audit_v1.json", quality_audit)
         atomic_write_json(workspace / "state" / "repo_cursors_v2.json", cursor)
-        atomic_write_json(
-            workspace / "state" / "quality_audit_v1.json", quality_audit
-        )
 
         log_lines = [
             f"# Weekly collector run — {run_id}",
             "",
-            f"- Processed sources: {len(packet['sources'])}",
+            f"- Fully reviewed versions: {len(packet['sources']) - partial}",
+            f"- Partial sections advanced: {partial}",
+            f"- Existing issue IDs retained: {', '.join(existing_debt) or 'none'}",
             f"- Observation candidates: {len(observation_records)}",
             f"- Maintenance proposals: {len(proposal.get('maintenance_items', []))}",
+            f"- New queue items: {len(queue['items']) - queue_size}",
             f"- User-waived historical proposals suppressed: {len(suppressed_items)}",
             f"- Remaining changed files: {packet.get('remaining_changed_files', 0)}",
             "- Quality-audit sources: "
@@ -886,20 +1175,19 @@ def command_apply(args: argparse.Namespace) -> int:
         ]
         for suppressed in suppressed_items:
             log_lines.append("- Suppressed historical debt: " + json.dumps(suppressed, sort_keys=True))
-        log_path = workspace / "logs" / "runs" / f"{run_id}_weekly-collector.md"
+        role = "worker-check" if packet.get("repo") else "weekly-collector"
+        log_path = workspace / "logs" / "runs" / f"{run_id}_{role}.md"
         atomic_write_text(log_path, "\n".join(log_lines))
 
-        packet_path = args.packet.expanduser().resolve()
-        if is_within(packet_path, workspace):
-            scrubbed_packet = {
-                **packet,
-                "sources": [
-                    {key: value for key, value in source.items() if key != "content"}
-                    for source in packet["sources"]
-                ],
-                "content_scrubbed_after_apply": True,
-            }
-            atomic_write_json(packet_path, scrubbed_packet)
+        scrubbed_packet = {
+            **packet,
+            "sources": [
+                {key: value for key, value in source.items() if key != "content"}
+                for source in packet["sources"]
+            ],
+            "content_scrubbed_after_apply": True,
+        }
+        atomic_write_json(packet_path, scrubbed_packet)
 
     print(f"Applied validated proposal for {run_id}")
     print(f"Run log: {log_path}")
@@ -914,7 +1202,7 @@ def canonical_queue_repo(workspace: Path, value: str) -> str:
             return repo["name"]
     path = Path(value).expanduser()
     matches = [repo["name"] for repo in repos
-               if path.is_absolute() and path.resolve() == Path(repo["root"]).resolve()]
+               if path.is_absolute() and path == Path(repo["root"])]
     if len(matches) == 1:
         return matches[0]
     raise MemoryCtlError(
@@ -932,15 +1220,15 @@ def command_queue_list(args: argparse.Namespace) -> int:
         items = [item for item in items if item.get("repo") == repo]
     if args.status:
         items = [item for item in items if item.get("status") == args.status]
-    roots = {repo["name"]: Path(repo["root"]).resolve()
-             for repo in load_registry(workspace)["repos"]}
+    roots = {repo["name"]: repo_root(repo)
+             for repo in scoped_repos(workspace, args.repo)}
 
     def recency(item: dict[str, Any]) -> tuple[int, str, str]:
         root = roots.get(item.get("repo"))
         modified = 0
         if root is not None:
-            target = (root / item.get("suggested_target", "")).resolve()
-            if is_within(target, root):
+            target = owned_path(root, Path(item.get("suggested_target", "")))
+            if target is not None:
                 try:
                     modified = target.stat().st_mtime_ns
                 except OSError:
@@ -951,6 +1239,28 @@ def command_queue_list(args: argparse.Namespace) -> int:
     items = sorted(items, key=recency)
     print(json.dumps(items, indent=2, sort_keys=True))
     return 0
+
+
+def claim_inputs(workspace, name, item):
+    """Bind a claim to current bytes. Let a stale item be inspected and closed."""
+    repo = scoped_repos(workspace, name)[0]
+    target = item["suggested_target"]
+    validate_target(target)
+    if target != Path(target).as_posix():
+        raise MemoryCtlError("Use the canonical target path")
+    path = repo_path(repo, target)
+    before = sha256_bytes(path.read_bytes()) if path.is_file() else None
+    stale = []
+    sources = item.get("sources", [])
+    if sources:
+        allowed = set(discover_files(repo))
+        for source in sources:
+            if source["repo"] != name:
+                raise MemoryCtlError("Queue source outside repository scope")
+            linked = repo_path(repo, source["relative_path"])
+            if linked not in allowed or sha256_bytes(linked.read_bytes()) != source["sha256"]:
+                stale.append(source["source_id"])
+    return before, stale
 
 
 def command_queue_claim(args: argparse.Namespace) -> int:
@@ -967,6 +1277,10 @@ def command_queue_claim(args: argparse.Namespace) -> int:
             raise MemoryCtlError(
                 f"Queue item is {item.get('status')}, not open: {args.idempotency_key}"
             )
+        if not args.run_id.strip():
+            raise MemoryCtlError("A claim requires a non-empty run ID")
+        before, stale = claim_inputs(workspace, repo, item)
+        item.update(before_sha256=before, stale_source_ids=stale)
         item["status"] = "claimed"
         item["owning_run_id"] = args.run_id
         item["claimed_at"] = utc_now().isoformat()
@@ -975,7 +1289,9 @@ def command_queue_claim(args: argparse.Namespace) -> int:
         ).isoformat()
         item["attempts"] = int(item.get("attempts", 0)) + 1
         atomic_write_json(queue_path, queue)
-    print(f"Claimed {args.idempotency_key} for {args.run_id}")
+    print(f"Claimed {args.idempotency_key} for {args.run_id}. Target SHA-256: {before}")
+    if stale:
+        print(f"Changed or missing sources: {stale}. Do not edit against stale evidence.")
     return 0
 
 
@@ -1000,11 +1316,29 @@ def command_queue_finish(args: argparse.Namespace) -> int:
             args.status == "resolved"
             and item.get("suggested_target") == "AGENTS.md"
             and protected_impact in {"possible", "confirmed"}
-            and not args.permission_source
+            and not (args.permission_source or "").strip()
         ):
             raise MemoryCtlError(
                 "Resolving this protected AGENTS.md item requires --permission-source"
             )
+        if not args.evidence.strip() or not args.run_id.strip():
+            raise MemoryCtlError("Finishing requires non-empty evidence and run ID")
+        if args.status == "resolved" and "before_sha256" in item:
+            result, stale = claim_inputs(workspace, repo, item)
+            expected = getattr(args, "result_sha256", None)
+            if result != item["before_sha256"]:
+                changed = {s["source_id"] for s in item.get("sources", [])
+                           if s["relative_path"] == item["suggested_target"]}
+                if not result or result != expected or item.get("stale_source_ids") or set(stale) - changed:
+                    raise MemoryCtlError("Check source freshness and provide the exact --result-sha256")
+                if item["before_sha256"]:
+                    from document_history import verify
+                    check = verify(workspace, repo, item["suggested_target"], item["before_sha256"])
+                    if check["after_sha256"] != result:
+                        raise MemoryCtlError("Target changed during verification")
+            elif expected and result != expected:
+                raise MemoryCtlError("Unexpected target version at completion")
+            item["result_sha256"] = result
         item["status"] = args.status
         item["resolution_evidence"] = args.evidence
         item["permission_source"] = args.permission_source
@@ -1042,6 +1376,7 @@ def command_queue_reopen(args: argparse.Namespace) -> int:
             "previous": {key: item.get(key) for key in (
                 "status", "resolution_evidence", "owning_run_id", "claimed_at",
                 "finished_at", "lease_expires_at", "permission_source", "attempts",
+                "before_sha256", "result_sha256", "stale_source_ids",
             )},
         })
         item["status"] = "open"
@@ -1100,13 +1435,22 @@ def build_parser() -> argparse.ArgumentParser:
 
     doctor = subparsers.add_parser("doctor", help="Check collector access and registry")
     doctor.add_argument("--workspace", type=Path, required=True)
+    doctor.add_argument("--repo")
     doctor.set_defaults(func=command_doctor)
 
+    inventory = subparsers.add_parser("inventory", help="Route two review candidates per active repository")
+    inventory.add_argument("--workspace", type=Path, required=True)
+    inventory.set_defaults(func=command_inventory, max_files=WORKER_FILES, max_chars=WORKER_CHARS,
+                           repo=True, sections=True, quality_audit_files=1)
+
     collect = subparsers.add_parser("collect", help="Create a bounded LLM input packet")
+    collect.add_argument("--repo", help="Restrict to one maintained repository and enable section review")
+    collect.add_argument("--path", action="append", help="Restrict --repo to these registered paths")
+    collect.add_argument("--sections", action="store_true", help="Read long files incrementally")
     collect.add_argument("--workspace", type=Path, required=True)
     collect.add_argument("--output", type=Path, required=True)
-    collect.add_argument("--max-files", type=int, default=24)
-    collect.add_argument("--max-chars", type=int, default=30_000)
+    collect.add_argument("--max-files", type=int, help="Default 24 centrally or 8 with --repo")
+    collect.add_argument("--max-chars", type=int, help="Default 30000 centrally or 64000 with --repo")
     collect.add_argument(
         "--quality-audit-files",
         type=int,
@@ -1119,12 +1463,14 @@ def build_parser() -> argparse.ArgumentParser:
     validate.add_argument("--workspace", type=Path, required=True)
     validate.add_argument("--packet", type=Path, required=True)
     validate.add_argument("--proposal", type=Path, required=True)
+    validate.add_argument("--repo")
     validate.set_defaults(func=command_validate)
 
     apply = subparsers.add_parser("apply", help="Apply a validated proposal atomically")
     apply.add_argument("--workspace", type=Path, required=True)
     apply.add_argument("--packet", type=Path, required=True)
     apply.add_argument("--proposal", type=Path, required=True)
+    apply.add_argument("--repo")
     apply.set_defaults(func=command_apply)
 
     queue_list = subparsers.add_parser("queue-list", help="List v2 queue items")
@@ -1153,6 +1499,7 @@ def build_parser() -> argparse.ArgumentParser:
     queue_finish.add_argument("--status", choices=sorted(QUEUE_TERMINAL_STATES), required=True)
     queue_finish.add_argument("--evidence", required=True)
     queue_finish.add_argument("--permission-source")
+    queue_finish.add_argument("--result-sha256", help="Verified version after an edit")
     queue_finish.set_defaults(func=command_queue_finish)
 
     queue_reopen = subparsers.add_parser(
@@ -1180,9 +1527,9 @@ def build_parser() -> argparse.ArgumentParser:
 def main() -> int:
     parser = build_parser()
     args = parser.parse_args()
-    if hasattr(args, "max_files") and args.max_files < 1:
+    if getattr(args, "max_files", None) is not None and args.max_files < 1:
         parser.error("--max-files must be positive")
-    if hasattr(args, "max_chars") and args.max_chars < 1:
+    if getattr(args, "max_chars", None) is not None and args.max_chars < 1:
         parser.error("--max-chars must be positive")
     if hasattr(args, "quality_audit_files") and args.quality_audit_files < 0:
         parser.error("--quality-audit-files must be non-negative")
@@ -1190,7 +1537,7 @@ def main() -> int:
         parser.error("--lease-minutes must be positive")
     try:
         return args.func(args)
-    except MemoryCtlError as exc:
+    except (MemoryCtlError, ValueError, OSError, KeyError, TypeError) as exc:
         print(f"memoryctl: {exc}", file=sys.stderr)
         return 2
 

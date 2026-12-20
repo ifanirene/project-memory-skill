@@ -5,13 +5,13 @@ Inputs: config/repos.json, configured Codex/Claude Code sessions and maintained 
 Outputs: bounded pointer/excerpt packets; one atomic decision ledger; Markdown views.
 Parameters: source and session limits bound semantic review, not proof of coverage.
 Dependencies: Python 3.10+ standard library; sibling memoryctl.py; SSH for SCG.
-Example: python decision_memory.py collect --workspace /path/to/memory --output run.json
+Example: python decision_memory.py collect --workspace hub --output hub/runs/new/packet.json
 """
 from __future__ import annotations
 
 import argparse
-from collections import defaultdict, deque
-from datetime import datetime, timezone
+from collections import Counter
+from datetime import datetime, timedelta, timezone
 import hashlib
 import json
 from pathlib import Path
@@ -22,7 +22,9 @@ import sys
 import uuid
 
 from memoryctl import atomic_write_json, atomic_write_text, workspace_lock
-from session_formats import session_header, message_body, message_text, claude_text, claude_records
+from memoryctl import discover_files
+from session_formats import session_header, messages
+from sections import sections
 from decision_history import (
     refresh_axiom_health, retain_principle_history, validate_event_relations,
 )
@@ -55,10 +57,19 @@ def clean_user(text):
     for tag in ("in-app-browser-context", "recommended_plugins", "environment_context",
                 "skill", "external_codex_apps_open_page"):
         text = re.sub(rf"<{tag}\b[^>]*>[\s\S]*?</{tag}>", "", text)
+    # The selected response is assistant prose. Preserve only the person's comments.
+    comments = []
+    if text.startswith("# Response annotations:"):
+        try:
+            raw = text.split("<response-annotations>", 1)[1].split("</response-annotations>", 1)[0]
+            comments = [x["annotation"] for x in json.loads(raw) if isinstance(x.get("annotation"), str)]
+            text = text.split("</response-annotations>", 1)[1]
+        except (ValueError, IndexError, TypeError, AttributeError):
+            return ""
     for separator in ("## My request:", "## My request for Codex:"):
         if separator in text:
             text = text.split(separator, 1)[1]
-    text = text.strip()
+    text = "\n".join([*comments, text]).strip()
     if text.startswith(("# AGENTS.md instructions", "<environment_context>",
                         "<recommended_plugins>", "<turn_aborted>",
                         "<codex_internal_context", "<subagent_notification",
@@ -69,7 +80,7 @@ def clean_user(text):
             body = text.split(">", 1)[1].rsplit("<", 1)[0]
             # Questions/options are assistant text; only answers are human evidence.
             text = "\n".join(str(x["answer"]) for x in json.loads(body))
-        except (ValueError, KeyError, TypeError):
+        except (ValueError, KeyError, TypeError, AttributeError):
             return ""
     if re.search(r"(?i)(api.?key|password|access.?token|secret)", text) and re.search(
         r"[A-Za-z0-9_+/.=-]{20,}", text
@@ -78,188 +89,302 @@ def clean_user(text):
     return text
 
 
-def session_records(path, repo):
-    """Read only completed turns. Row hashes survive later session appends."""
+def session_records(path, repo, *, info=None, single_reply=False):
+    """Keep one descriptor per completed message. Automation gets no text."""
     header = session_header(path)
-    if header.get("provider") == "claude_code":
-        return claude_records(path, repo, header, digest, clean_context)
-    messages = []
-    completed_line = 0
-    meta = {}
-    for line_number, raw in enumerate(path.open(errors="replace"), 1):
-        try:
-            row = json.loads(raw)
-        except ValueError:
-            continue
-        body = row.get("payload", {})
-        if row.get("type") == "session_meta":
-            meta = body
-            if isinstance(meta.get("source"), dict):
-                return []  # Subagent prompts/copies are not independent user choices.
-        if (row.get("type") == "event_msg" and body.get("type") == "task_complete") or (
-            row.get("type") == "response_item" and body.get("role") == "assistant"
-            and body.get("channel") == "final"
-        ):
-            completed_line = line_number
-        if row.get("type") != "response_item" or body.get("role") != "user":
-            continue
-        text = clean_user("\n".join(
-            item.get("text", "") for item in body.get("content", [])
-            if item.get("type") in {"input_text", "text"}
-        ))
-        if not text:
-            continue
-        event_key = body.get("id") or digest([row.get("timestamp"), text])
-        automatic = bool(re.search(
-            r"(?i)(this is phase [ab]|run (?:the )?(?:weekly|monthly|native monthly) "
-            r"(?:central|repo|reflection|axiom)|automation context)", text
-        ))
-        messages.append({
-            "source_id": "dialog-" + digest(event_key)[:24], "repo": repo,
-            "kind": "user_message", "path": str(path), "line": line_number,
-            "sha256": hashlib.sha256(raw.encode()).hexdigest(),
-            "timestamp": row.get("timestamp") or meta.get("timestamp"),
-            "episode_id": meta.get("id", str(path)), "cwd": meta.get("cwd"),
-            "origin": "automation" if automatic else "human_or_unverified",
-            "excerpt": text[:900], "excerpt_truncated": len(text) > 900,
-        })
-    return [m for m in messages if m["line"] < completed_line]
-
-
-def document_record(path, repo, root):
-    data = path.read_bytes()
-    content = data.decode(errors="replace")
-    sha = hashlib.sha256(data).hexdigest()
-    return {
-        "source_id": "doc-" + digest([repo, str(path.relative_to(root)), sha])[:24],
-        "repo": repo, "kind": "document", "path": str(path), "sha256": sha,
-        "timestamp": datetime.fromtimestamp(path.stat().st_mtime, timezone.utc).isoformat(),
-        "episode_id": "unattributed-document:" + str(path),
-        "origin": "authorship_unverified", "excerpt": content[:4000],
-        "excerpt_truncated": len(content) > 4000,
-    }
-
-
-def inventory_repo(repo, session_roots, state, session_limit):
-    root = Path(repo["root"])
-    if not root.is_dir():
-        raise ValueError("Unavailable repository: " + str(root))
+    rows, counts = messages(path, header, digest, clean_context, context=True, single_reply=single_reply)
+    if info is not None:
+        info.update(counts)
     records = []
-    paths = set()
-    for pattern in repo.get("decision_patterns", repo.get("patterns", ["**/NOTES.md"])):
-        for path in root.glob(pattern):
-            if path.is_file() and not path.is_symlink() and ".git" not in path.parts:
-                paths.add(path)
-    for path in sorted(paths):
-        record = document_record(path, repo["name"], root)
-        if record["source_id"] not in state["reviews"]:
-            records.append(record)
-    pending = []
-    catalog = {}
-    providers = {}
-    root_health = []
-    aliases = repo.get("cwd_aliases", [])
-    for session_root in session_roots:
-        health = {"root": str(session_root),
-                  "status": "available" if Path(session_root).is_dir() else "unavailable",
-                  "unclassified_sessions": 0}
-        root_health.append(health)
-        for path in Path(session_root).glob("**/*.jsonl"):
-            if "subagents" in path.parts or path.name.startswith("agent-"):
-                continue
-            meta = session_header(path)
-            if not meta:
-                health["unclassified_sessions"] += 1
-                continue
-            cwd = meta.get("cwd", "")
-            if not any(cwd == r or cwd.startswith(r.rstrip("/") + "/")
-                       for r in [str(root), *aliases]):
-                continue
-            if isinstance(meta.get("source"), dict):
-                continue
-            stat = path.stat()
-            signature = [stat.st_size, stat.st_mtime_ns]
-            key = (meta.get("provider", "codex"), meta.get("id") or str(path))
-            providers[str(path)] = meta.get("provider", "codex")
-            previous = catalog.get(key)
-            if previous is None or signature[1] > previous[1][1]:
-                catalog[key] = (path, signature)
-    total_sessions = len(catalog)
-    for path, signature in catalog.values():
-            if state["scans"].get(str(path)) == signature:
-                continue
-            pending.append((path, signature))
-    # Both fresh work and old backlog get capacity; newest-only bootstraps can starve.
-    attempts = state.get("scan_attempts", {})
-    pending.sort(key=lambda pair: (attempts.get(str(pair[0]), ""), pair[1][1]))
-    chosen = []
-    while pending and len(chosen) < session_limit:
-        # Give both native histories scan capacity when both have pending sessions.
-        counts = {providers[str(pair[0])]: 0 for pair in pending}
-        for pair in chosen:
-            if providers[str(pair[0])] in counts:
-                counts[providers[str(pair[0])]] += 1
-        minimum = min(counts.values())
-        eligible = [i for i, pair in enumerate(pending)
-                    if counts[providers[str(pair[0])]] == minimum]
-        oldest_attempt = min(attempts.get(str(pending[i][0]), "") for i in eligible)
-        peers = [i for i, pair in enumerate(pending)
-                 if i in eligible and attempts.get(str(pair[0]), "") == oldest_attempt]
-        chosen.append(pending.pop(peers[-1] if len(chosen) % 2 == 0 else peers[0]))
-    scans = []
-    for path, signature in chosen:
-        found = session_records(path, repo["name"])
-        for record in found:
-            record["session_roots"] = [str(Path(p).resolve()) for p in session_roots]
-        scans.append({"path": str(path), "signature": signature,
-                      "source_ids": [r["source_id"] for r in found]})
-        records.extend(r for r in found if r["source_id"] not in state["reviews"])
-    return records, scans, {
-        "repo": repo["name"], "documents_discovered": len(paths),
-        "root_sessions_discovered": total_sessions, "sessions_scanned": len(chosen),
-        "sessions_not_scanned": len(pending), "status": "available",
-        "dialog_roots": root_health,
-        "dialog_providers": {provider: {
-            "sessions_discovered": sum(providers[str(p[0])] == provider for p in catalog.values()),
-            "sessions_scanned": sum(providers[str(p[0])] == provider for p in chosen),
-            "sessions_not_scanned": sum(providers[str(p[0])] == provider for p in pending),
-        } for provider in sorted(set(providers.values()))},
-    }
+    for i, row in enumerate(rows):
+        if row.get("completion") != "complete":
+            continue
+        text = row.pop("text")
+        row.pop("role")
+        records.append({**row, "repo": repo, "kind": "user_message", "path": str(path),
+                        "episode_id": header["id"], "provider": header["provider"],
+                        "origin": row.get("origin", "human_or_unverified"),
+                        "context_digest": digest([m["sha256"] for m in rows[max(i-2, 0):i+3]]),
+                        "text_digest": digest(text),
+                        "excerpt": text[:900], "excerpt_truncated": len(text) > 900})
+    return records
+
+
+def _session_paths(roots):
+    for root in roots:
+        for path in Path(root).rglob("*.jsonl*"):
+            if (path.name.endswith((".jsonl", ".jsonl.zst")) and "subagents" not in path.parts
+                    and not path.name.startswith("agent-") and not path.is_symlink() and path.is_file()):
+                yield path
+
+
+def _scoped(path, roots):
+    path = Path(path).absolute()
+    if (path.resolve() != path or "subagents" in path.parts or path.name.startswith("agent-")
+            or not path.name.endswith((".jsonl", ".jsonl.zst"))
+            or roots and not any(path.is_relative_to(root) for root in map(Path, roots))):
+        raise ValueError("Source session outside configured roots")
+    return path
+
+
+def explicit_user_source(path, line, repo, session_roots, cwd):
+    """Accept one completed local answer, including an explicit reply to a scheduled question."""
+    if not session_roots:
+        raise ValueError("No configured session roots")
+    path = _scoped(path, session_roots)
+    if not path.exists() and path.suffix == ".jsonl":
+        path = _scoped(path.with_suffix(".jsonl.zst"), session_roots)
+    for item in session_records(path, repo, single_reply=True):
+        if (item["line"] == line and item["origin"] != "automation"
+                and item.get("cwd") == str(cwd)):
+            return {**item, "session_roots": list(map(str, session_roots)), "single_reply": True}
+    raise ValueError("No eligible completed user reply at requested location")
+
+
+def _candidates(path, roots, episode):
+    yield path
+    if path.suffix == ".zst":
+        yield path.with_suffix("")
+    else:
+        yield path.with_suffix(".jsonl.zst")
+    # Native Codex and Claude names include the episode. Try these first.
+    files = sorted(_session_paths(roots), key=lambda p: episode not in p.name)
+    yield from files
+
+
+def _dialogue(source, *, context=False, include_unfinished=False):
+    roots = source.get("session_roots", [])
+    original = Path(source["path"]).absolute()
+    if not roots:
+        for parent in original.parents:
+            if parent.name in ("sessions", "archived_sessions"):
+                roots = [parent.parent / name for name in ("sessions", "archived_sessions")]
+                break
+    error = "Source session missing or changed"
+    seen = set()
+    for path in _candidates(original, roots, source["episode_id"]):
+        if roots and not any(path.is_relative_to(root) for root in roots):
+            continue
+        if path in seen or not path.is_file():
+            continue
+        seen.add(path)
+        _scoped(path, roots)
+        try:
+            header = session_header(path)
+        except (OSError, ValueError):
+            if path == original:
+                raise
+            continue
+        if (header.get("id") != source["episode_id"]
+                or header.get("provider") != source.get("provider", "codex")):
+            if path == original:
+                error = "Source session ID changed"
+            continue
+        rows, _ = messages(path, header, digest, clean_context, context=context,
+                           single_reply=source.get("single_reply", False))
+        matches = [m for m in rows if m["role"] == "user" and m["sha256"] == source["sha256"]
+                   and m.get("origin") != "automation" and m["source_id"] == source["source_id"]
+                   and (not source.get("cwd") or m.get("cwd") == source["cwd"])
+                   and (not source.get("turn_id") or m.get("turn_id") == source["turn_id"])]
+        if len(matches) > 1:
+            matches = [m for m in matches if m["line"] == source["line"]]
+            if len(matches) != 1:
+                raise ValueError("Ambiguous source row identity")
+        if matches:
+            target = matches[0]
+            if target["completion"] != "complete" and not include_unfinished:
+                raise ValueError("Source turn " + target["completion"])
+            return path, target, rows
+        if path == original:
+            error = "Source row changed or author not eligible"
+    raise ValueError(f"{error}: {original}")
 
 
 def recover_session_path(source):
-    """Recover moved sessions within configured roots, by ID and unchanged row."""
-    roots = source.get("session_roots", [])
-    original = Path(source["path"])
-    if not roots:
-        for parent in original.parents:
-            if parent.name in {"sessions", "archived_sessions"}:
-                roots = [str(parent.parent / name)
-                         for name in ("sessions", "archived_sessions")]
-                break
-    for root in roots:
-        for candidate in Path(root).glob("**/*.jsonl"):
+    return _dialogue(source)[0]
+
+
+SECTION_LIMIT = 24000
+SIGNAL = re.compile(r"(?i)\b(?:X\d{2,}|correct(?:ed|ion)?|supersed\w*|reject\w*|"
+                    r"withdr\w*|overrid\w*|instead|trade[- ]?off|stop|retract\w*)\b|纠正|应当|改为|撤回")
+
+
+def _section(text, progress):
+    if len(text) <= SECTION_LIMIT:
+        return None
+    parts = sections(text, SECTION_LIMIT)
+    if progress != [part["sha256"] for part in parts[:len(progress)]] or len(progress) >= len(parts):
+        raise ValueError("Section history does not match this document version")
+    return {**parts[len(progress)], "count": len(parts)}
+
+
+def document_record(path, repo, root, state=None):
+    data = path.read_bytes()
+    content = data.decode(errors="replace")
+    if CREDENTIAL.search(content):
+        raise ValueError("Possible credentials in note")
+    sha = hashlib.sha256(data).hexdigest()
+    sid = "doc-" + digest([repo, str(path.relative_to(root)), sha])[:24]
+    progress = (state or {}).get("section_progress", {}).get(sid, {})
+    section = _section(content, progress.get("hashes", []))
+    if section:
+        content = content[section["start"]:section["end"]]
+    prior = [e["id"] for e in (state or {}).get("events", [])
+             if any(i["source"]["path"] == str(path) and i["quote"] in content for i in e["evidence"])]
+    return {
+        "source_id": sid, "repo": repo, "kind": "document", "path": str(path), "sha256": sha,
+        "timestamp": datetime.fromtimestamp(path.stat().st_mtime, timezone.utc).isoformat(),
+        "episode_id": "unattributed-document:" + str(path),
+        "origin": "authorship_unverified", "excerpt": content[:4000],
+        "excerpt_truncated": len(content) > 4000, "priority": bool(SIGNAL.search(content)),
+        **({"section": section} if section else {}),
+        **({"prior_event_ids": prior} if prior else {}),
+    }
+
+
+def _documents(repo):
+    root = Path(repo["root"]).resolve()
+    patterns = repo.get("decision_patterns", repo.get("patterns", ["**/NOTES.md"]))
+    paths = set(discover_files({**repo, "patterns": patterns}))
+    # A personal register may explicitly name one nested note. A glob never opts in.
+    for value in patterns:
+        if not re.search(r"[*?\[]", value):
+            path = root / value
+            if (path.resolve() == path and path.is_relative_to(root)
+                    and ".git" not in path.parts and path.is_file()):
+                paths.add(path)
+    return sorted(paths)
+
+
+def _catalog(session_roots):
+    """Inspect headers once for all projects. Distinct containers may have different tails."""
+    entries, health = [], []
+    for root in session_roots:
+        check = {"root": str(root), "status": "available", "unclassified_sessions": 0,
+                 "unreadable_sessions": 0, "sdk_sessions_excluded": 0}
+        health.append(check)
+        if not Path(root).is_dir() or Path(root).is_symlink():
+            check["status"] = "unavailable"
+            continue
+        for path in _session_paths([root]):
             try:
-                with candidate.open(errors="replace") as handle:
-                    meta = session_header(candidate)
-                    if (meta.get("id") != source["episode_id"]
-                            or meta.get("provider") != source.get("provider", "codex")):
-                        continue
-                    handle.seek(0)
-                    for number, line in enumerate(handle, 1):
-                        if number == source["line"]:
-                            if hashlib.sha256(line.encode()).hexdigest() == source["sha256"]:
-                                return candidate
-                            break
+                meta = session_header(path)
+                if not meta.get("id") or not meta.get("cwd"):
+                    check["unclassified_sessions"] += 1
+                    continue
+                if meta.get("sdk"):
+                    check["sdk_sessions_excluded"] += 1
+                    continue
+                if isinstance(meta.get("source"), dict) or meta.get("thread_source") == "agent_created_thread":
+                    continue
+                stamp = path.stat()
+                entries.append((path, [stamp.st_size, stamp.st_mtime_ns], meta))
             except (OSError, ValueError):
-                continue
-    raise ValueError("Source session missing or changed: " + str(original))
+                check["unreadable_sessions"] += 1
+                check["status"] = "partial"
+    return entries, health
+
+
+def _belongs(cwd, repo):
+    if not isinstance(cwd, str):
+        return False
+    path = Path(cwd)
+    if not path.is_absolute() or ".." in path.parts:
+        return False
+    return any(path.is_relative_to(root) and path.resolve().is_relative_to(Path(root).resolve())
+               for root in [repo["root"], *repo.get("cwd_aliases", [])])
+
+
+def _choose(pending, attempts, limit):
+    selected, counts = [], Counter()
+    while pending and len(selected) < limit:
+        # Rotate attempts. Alternate older and newer containers within each provider.
+        def rank(item):
+            path, signature, meta = item
+            seen = counts[meta["provider"]]
+            return seen, attempts.get(str(path), ""), signature[1] * (1 if seen % 2 else -1), path
+        best = min(pending, key=rank)
+        pending.remove(best)
+        selected.append(best)
+        counts[best[2]["provider"]] += 1
+    return selected
+
+
+def inventory_repo(repo, session_roots, state, session_limit, *, catalog=None):
+    root = Path(repo["root"]).resolve()
+    if not root.is_dir():
+        raise ValueError("Unavailable repository: " + str(root))
+    records, scans, issues = {}, [], []
+    paths = _documents(repo)
+    for path in paths:
+        try:
+            source = document_record(path, repo["name"], root, state)
+        except (OSError, ValueError) as exc:
+            issues.append({"path": str(path), "reason": str(exc)})
+            continue
+        if source["source_id"] not in state["reviews"]:
+            records[source["source_id"]] = source
+    remaining_docs = len(records)
+    entries, health = catalog if catalog is not None else _catalog(session_roots)
+    entries = [item for item in entries if _belongs(item[2]["cwd"], repo)]
+    pending = [item for item in entries if state["scans"].get(str(item[0])) != item[1]]
+    chosen = _choose(pending, state.get("scan_attempts", {}), session_limit)
+    counts, bad, failed = Counter(), set(), []
+    for path, signature, meta in chosen:
+        try:
+            info = {}
+            found = session_records(path, repo["name"], info=info)
+            counts.update(info)
+            if info.get("malformed"):
+                raise ValueError("Malformed history row")
+            ids = []
+            for record in found:
+                if record["origin"] == "automation" or not _belongs(record["cwd"], repo):
+                    continue
+                sid = record["source_id"]
+                ids.append(sid)
+                if sid in state["reviews"]:
+                    review = state["reviews"][sid] or {}
+                    if review.get("text_digest", record["text_digest"]) != record["text_digest"]:
+                        bad.add(sid)
+                    continue
+                record["session_roots"] = list(map(str, session_roots))
+                other = records.setdefault(sid, record)
+                if other["text_digest"] != record["text_digest"]:
+                    bad.add(sid)
+            scans.append({"path": str(path), "signature": signature, "source_ids": ids})
+        except (OSError, ValueError) as exc:
+            issues.append({"path": str(path), "reason": str(exc)})
+            failed.append((path, signature, meta))
+    for scan in scans:
+        if bad.intersection(scan["source_ids"]):
+            scan["incomplete"] = True
+    for sid in bad:
+        records.pop(sid, None)
+        issues.append({"source_id": sid, "reason": "Divergent messages share one ID"})
+    providers = {meta["provider"] for _, _, meta in entries}
+    def count(items, provider):
+        return sum(m["provider"] == provider for _, _, m in items)
+    return list(records.values()), scans, {
+        "repo": repo["name"], "documents_discovered": len(paths),
+        "documents_pending": remaining_docs, "root_sessions_discovered": len(entries),
+        "distinct_episodes": len({(m["provider"], m["id"]) for _, _, m in entries}),
+        "sessions_scanned": len(scans), "sessions_not_scanned": len(pending) + len(failed),
+        "status": "partial" if issues or any(h["status"] != "available" for h in health) else "available",
+        "issues": issues, "turns": dict(counts), "dialog_roots": health,
+        "dialog_providers": {provider: {
+            "sessions_discovered": count(entries, provider),
+            "sessions_scanned": count(chosen, provider) - count(failed, provider),
+            "sessions_not_scanned": count(pending + failed, provider),
+        } for provider in sorted(providers)},
+    }
 
 
 def full_source(source):
     if source.get("host"):
         command = [source["remote_python"], source["remote_script"],
-                   "read-source", "--source-json", json.dumps(source)]
+                   "read-source", "--source-json", json.dumps(
+                       {k: v for k, v in source.items() if k != "section"})]
         result = subprocess.run(
             ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", source["host"],
              shlex.join(command)], capture_output=True, text=True, timeout=60,
@@ -273,37 +398,22 @@ def full_source(source):
         if hashlib.sha256(data).hexdigest() != source["sha256"]:
             raise ValueError("Source changed: " + str(path))
         return data.decode(errors="replace")
-    if not path.exists():
-        path = recover_session_path(source)
-    meta = session_header(path)
-    if (meta.get("id") != source["episode_id"]
-            or meta.get("provider") != source.get("provider", "codex")):
-        raise ValueError("Source session ID changed: " + str(path))
-    for number, line in enumerate(path.open(errors="replace"), 1):
-        if number == source["line"]:
-            if hashlib.sha256(line.encode()).hexdigest() != source["sha256"]:
-                raise ValueError("Source row changed: " + str(path))
-            if source.get("provider") == "claude_code":
-                return claude_text(json.loads(line), clean_context)
-            body = json.loads(line)["payload"]
-            return clean_user("\n".join(x.get("text", "") for x in body["content"]
-                                      if x.get("type") in {"input_text", "text"}))
-    raise ValueError("Source row missing: " + str(path))
+    return _dialogue(source)[1]["text"]
+
+
+CREDENTIAL = re.compile(
+    r"(?i)(?:\b(?:password|passwd|api[_ -]?key|access[_ -]?token|secret)\b"
+    r"[\"']?\s*[:=]\s*\S+|\bBearer\s+\S+|\bsk-[A-Za-z0-9_-]{12,}"
+    r"|-----BEGIN [A-Z ]*PRIVATE KEY-----|\bAKIA[A-Z0-9]{16}\b)")
 
 
 def clean_context(text):
     """Omit injected context and common credential-bearing messages entirely."""
     text = clean_user(text)
-    if re.search(
-        r"(?i)(?:\b(?:password|passwd|api[_ -]?key|access[_ -]?token|secret)\b"
-        r"[\"']?\s*[:=]\s*\S+|\bBearer\s+\S+|\bsk-[A-Za-z0-9_-]{12,}"
-        r"|-----BEGIN [A-Z ]*PRIVATE KEY-----|\bAKIA[A-Z0-9]{16}\b)", text
-    ):
-        return ""
-    return text
+    return "" if CREDENTIAL.search(text) else text
 
 
-def read_context(source, max_chars=6000):
+def read_context(source, max_chars=6000, *, include_unfinished=False):
     """Read two retained messages on either side; never certify understanding."""
     if not 1 <= max_chars <= 24000:
         raise ValueError("Context max_chars must be between 1 and 24000")
@@ -320,45 +430,12 @@ def read_context(source, max_chars=6000):
         if result.returncode:
             raise ValueError("Remote context unavailable: " + source["path"])
         return json.loads(result.stdout)
-    full_source(source)  # Check the unchanged evidence identity before adding context.
-    path = Path(source["path"])
-    if not path.exists():
-        path = recover_session_path(source)
-    before, after = deque(maxlen=2), []
-    target = None
-    with path.open(errors="replace") as handle:
-        for number, raw in enumerate(handle, 1):
-            try:
-                row = json.loads(raw)
-            except ValueError:
-                continue
-            body = message_body(row, source.get("provider", "codex"))
-            is_target = number == source["line"]
-            sha = hashlib.sha256(raw.encode()).hexdigest()
-            if is_target and sha != source["sha256"]:
-                raise ValueError("Source row changed: " + str(path))
-            if (body.get("role") not in {"user", "assistant"}
-                    or body.get("type", "message") != "message"):
-                continue
-            content = (claude_text(row, clean_context) if source.get("provider") == "claude_code"
-                       else clean_context(message_text(body)))
-            if not content:
-                if is_target:
-                    raise ValueError("Source context omitted by credential/context filter")
-                continue
-            message = {"line": number, "role": body["role"], "sha256": sha,
-                       "is_evidence": is_target, "text": content}
-            if is_target:
-                target = message
-            elif number < source["line"]:
-                before.append(message)
-            else:
-                after.append(message)
-                if len(after) == 2:
-                    break
-    if target is None:
-        raise ValueError("Source row missing: " + str(path))
-    messages = [*before, target, *after]
+    path, target, rows = _dialogue(source, context=True, include_unfinished=include_unfinished)
+    items = [m for m in rows if m["text"] and (not source.get("single_reply") or m is target)]
+    middle = items.index(target)
+    messages = items[max(0, middle-2):middle+3]
+    for message in messages:
+        message["is_evidence"] = message is target and target["completion"] == "complete"
     # Reserve a share for each message so a long target cannot hide all alternatives.
     per_message = max_chars // len(messages)
     remaining = max_chars - per_message * len(messages)
@@ -368,26 +445,153 @@ def read_context(source, max_chars=6000):
         message["text"] = message["text"][:budget]
     return {"source_id": source["source_id"], "episode_id": source["episode_id"],
             "resolved_path": str(path), "evidence_sha256": source["sha256"],
+            "completion": target["completion"],
             "messages": messages, "max_chars": max_chars,
             "text_chars": sum(len(m["text"]) for m in messages),
             "context_truncated": any(m["text_truncated"] for m in messages),
             "notice": "Bounded context retrieval only; not proof of understanding or full coverage."}
 
 
-def validate_events(packet, proposal):
+def review_text(source, state=None):
+    """Verify the entire document version. Restrict new evidence to the assigned range."""
+    text = full_source(source)
+    if source["kind"] != "document":
+        return text
+    if CREDENTIAL.search(text):
+        raise ValueError("Possible credentials in note")
+    section = source.get("section")
+    if state is not None:
+        progress = state.get("section_progress", {}).get(source["source_id"], {})
+        if section != _section(text, progress.get("hashes", [])):
+            raise ValueError("Expected the next unreviewed section of this document")
+    if section:
+        text = text[section["start"]:section["end"]]
+        if hashlib.sha256(text.encode()).hexdigest() != section["sha256"]:
+            raise ValueError("Section changed")
+    return text
+
+
+def _pin(packet):
+    # Tie the reviewed run ID to the issued scan list, sections, metadata and excerpts.
+    # This detects drift between collection and review. Source identity is checked again.
+    return digest({k: v for k, v in packet.items() if k != "run_id"})[:24]
+
+
+def _check_scope(w, packet, proposal):
+    cfg = read(w / "config/repos.json")
+    if not cfg and not packet.get("registry_digest"):
+        return  # Legacy standalone packets lack a registry digest.
+    if not cfg or packet.get("registry_digest", digest(cfg)) != digest(cfg):
+        raise ValueError("Registry changed since collection")
+    if not packet["run_id"].endswith("-" + _pin(packet)):
+        raise ValueError("Collection packet changed or predates this reader. Recollect for review.")
+    repos = {r["name"]: r for r in cfg["repos"] + cfg.get("remote_repos", [])}
+    paths = {}
+    deferred = {r["source_id"] for r in proposal["reviews"] if r["disposition"] == "deferred"}
+    for s in packet["sources"]:
+        path, name = Path(s["path"]), s["repo"]
+        repo = repos.get(name)
+        if (s.get("single_reply") and name == w.name and s["kind"] == "user_message"
+                and len(packet["sources"]) == 1 and not packet["scans"] and s.get("cwd") == str(w)):
+            repo = {"name": name, "root": str(w)}
+        if not repo or s.get("host") != repo.get("host"):
+            raise ValueError("Unregistered personal source")
+        if s.get("host") and (s["remote_python"], s["remote_script"]) != (
+                repo["python"], repo["decision_script"]):
+            raise ValueError("Remote reader differs from registry")
+        if s["kind"] == "user_message":
+            roots = repo.get("dialog_roots", []) if s.get("host") else cfg.get("dialog_roots", [])
+            if (not roots or sorted(s["session_roots"]) != sorted(roots)
+                    or not any(path.is_relative_to(r) for r in roots) or not _belongs(s["cwd"], repo)):
+                raise ValueError("Unregistered session or project")
+        elif s["kind"] == "document":
+            root = Path(repo["root"])
+            relative = path.relative_to(root)
+            if ".." in relative.parts or s["source_id"] != "doc-" + digest(
+                    [name, str(relative), s["sha256"]])[:24]:
+                raise ValueError("Document identity changed")
+            if s["source_id"] not in deferred and not s.get("host"):
+                if name not in paths:
+                    paths[name] = set(_documents(repo))
+                if path not in paths[name]:
+                    raise ValueError("Unregistered or unavailable document")
+        else:
+            raise ValueError("Unknown personal source kind")
+
+
+def _record_reviews(state, packet, proposal, sources):
+    run, when = packet["run_id"], packet.get("created_at", now())
+    deferred = partial = 0
+    for review in proposal["reviews"]:
+        sid = review["source_id"]
+        source = sources[sid]
+        state.setdefault("source_attempts", {})[sid] = when
+        if review["disposition"] == "deferred":
+            deferred += 1
+            state.setdefault("deferrals", {})[sid] = {
+                "run_id": run, "reason": review["reason"], "context_digest": _input_digest(source),
+                "retry_after": (datetime.now(timezone.utc) + timedelta(days=7)).isoformat()}
+            continue
+        state.get("deferrals", {}).pop(sid, None)
+        row = {**review, "repo": source["repo"], "run_id": run}
+        if source.get("text_digest"):
+            row["text_digest"] = source["text_digest"]
+        if section := source.get("section"):
+            progress = state.setdefault("section_progress", {}).setdefault(sid, {
+                "repo": source["repo"], "path": source["path"], "sha256": source["sha256"],
+                "count": section["count"], "hashes": []})
+            progress["hashes"].append(section["sha256"])
+            if row["disposition"] == "signal":
+                progress.setdefault("first_signal", row["reason"])
+            if section["index"] < section["count"]:
+                partial += 1
+                continue
+            row["sections_reviewed"] = section["count"]
+            if "first_signal" in progress:
+                row.update(disposition="signal", reason=progress["first_signal"])
+            del state["section_progress"][sid]
+        state["reviews"][sid] = row
+    for scan in packet["scans"]:
+        state.setdefault("scan_attempts", {})[scan["path"]] = when
+        if not scan.get("incomplete") and all(sid in state["reviews"] for sid in scan["source_ids"]):
+            state["scans"][scan["path"]] = scan["signature"]
+    state["runs"].append({"run_id": run, "at": now(), "coverage": packet["coverage"],
+                          "attempted": len(sources), "deferred": deferred, "partial_documents": partial,
+                          "completed_sources": len(sources) - deferred - partial,
+                          "events_added": len(proposal.get("events", [])),
+                          "remaining_discovered_sources": packet["remaining_discovered_sources"] + deferred + partial})
+
+
+def validate_events(packet, proposal, state=None):
     if packet.get("schema_version") != SCHEMA or proposal.get("schema_version") != SCHEMA:
         raise ValueError("Unsupported decision schema")
     sources = {s["source_id"]: s for s in packet["sources"]}
+    if len(sources) != len(packet["sources"]):
+        raise ValueError("Duplicate packet source")
+    if state and sources.keys() & state["reviews"].keys():
+        raise ValueError("Source already reviewed")
+    if proposal.get("principles") or proposal.get("weekly"):
+        raise ValueError("L1 cannot submit a principle or weekly interpretation")
     reviews = proposal.get("reviews", [])
     if len(reviews) != len(sources) or {r["source_id"] for r in reviews} != set(sources):
         raise ValueError("Review each packet source exactly once")
     deferred = {r["source_id"] for r in reviews if r.get("disposition") == "deferred"}
-    texts = {key: full_source(s) for key, s in sources.items() if key not in deferred}
+    texts = {key: review_text(s, state) for key, s in sources.items() if key not in deferred}
     events = proposal.get("events", [])
     if len({e["id"] for e in events}) != len(events):
         raise ValueError("Duplicate event ID")
     required = ("context", "choice", "alternative", "reason", "tradeoff", "scope",
                 "attribution", "uncertainty", "future_test")
+    # A changed note can restate an old decision. Distinct judgments may still share a quote.
+    def identity(e):
+        refs = []
+        for item in e["evidence"]:
+            source = item.get("source") or sources[item["source_id"]]
+            owner = source["path"] if source.get("kind") == "document" else item["source_id"]
+            refs.append((owner, item["quote"]))
+        return e["attribution"], e["choice"], e["scope"], tuple(sorted(refs))
+
+    seen = {identity(e) for e in (state or {}).get("events", [])}
     used = set()
     for event in events:
         if any(not isinstance(event.get(k), str) or not event[k].strip() for k in required):
@@ -409,7 +613,13 @@ def validate_events(packet, proposal):
                 source["kind"] != "user_message" or source["origin"] == "automation"
             ):
                 raise ValueError("Nonhuman or unattributed source cannot be direct user evidence")
+            if "source" in item:
+                raise ValueError("Only the controller may attach a source")
             used.add(sid)
+        key = identity(event)
+        if key in seen:
+            raise ValueError("Decision already recorded from this evidence")
+        seen.add(key)
     for review in reviews:
         if review.get("disposition") not in {"signal", "no_signal", "deferred"}:
             raise ValueError("Unknown source disposition")
@@ -438,6 +648,8 @@ def validate_principles(state, principles):
         counters = principle.get("counter_event_ids", [])
         if not refs or len(set(refs)) != len(refs) or not set(refs + counters) <= set(events):
             raise ValueError("Invalid principle evidence IDs")
+        if not any(events[k]["attribution"] in {"direct_user", "attributed_user"} for k in refs):
+            raise ValueError("Operational feedback cannot be personal support")
         direct = [events[key] for key in refs if events[key]["attribution"] == "direct_user"]
         episodes = {item["source"]["episode_id"] for e in direct for item in e["evidence"]}
         if status == "reflection" and len(episodes) < 2:
@@ -458,6 +670,12 @@ def validate_principles(state, principles):
                         raise ValueError("Axiom evidence is no longer recoverable")
 
 
+def _view(path, lines):
+    text = "\n".join(lines)
+    if not path.exists() or path.read_text() != text:
+        atomic_write_text(path, text)
+
+
 def render(workspace, state):
     # Library documents are authored separately. Refresh only the derived index;
     # changed evidence must never silently acknowledge its own semantic review.
@@ -473,6 +691,10 @@ def render(workspace, state):
                      "scoped L2 and borrowed guidance; L3 promotion is not required.", ""]
                     if working_index.is_file() else [])
     lines = ["# Personal decision evidence", "", "Generated from state/decision_memory_v1.json.", ""]
+    children = {}
+    for event in state["events"]:
+        for previous in event.get("supersedes_event_ids", []):
+            children.setdefault(previous, []).append(event["id"])
     for e in state["events"]:
         lines += [f"## {e['id']} — {e['choice']}", ""]
         for key in ("attribution", "context", "alternative", "reason", "tradeoff", "scope",
@@ -487,12 +709,11 @@ def render(workspace, state):
         if e.get("supersedes_event_ids"):
             lines += [f"- Supersedes: {', '.join(e['supersedes_event_ids'])}",
                       f"- Relation reason: {e['relation_reason']}"]
-        successors = [other['id'] for other in state['events']
-                      if e['id'] in other.get('supersedes_event_ids', [])]
+        successors = children.get(e["id"])
         if successors:
             lines += [f"- Superseded by: {', '.join(successors)} (historical evidence retained)"]
         lines.append("")
-    atomic_write_text(workspace / "observations/DECISIONS.md", "\n".join(lines))
+    _view(workspace / "observations/DECISIONS.md", lines)
     lines = ["# Personal judgment principles", "", "Candidates are interpretations, not endorsed identity.", ""] + working_link
     for p in state["principles"]:
         lines += [f"## {p['id']} [{p['status']}] {p['statement']}", ""]
@@ -509,7 +730,7 @@ def render(workspace, state):
             lines += [f"- History ({revision['kind']}, {revision['timestamp']}, run `{revision['run_id']}`): "
                       f"{previous} → {after['status']}: {after['statement']}; {revision['reason']}"]
         lines.append("")
-    atomic_write_text(workspace / "reflections/PERSONAL_JUDGMENT.md", "\n".join(lines))
+    _view(workspace / "reflections/PERSONAL_JUDGMENT.md", lines)
     lines = ["# Axioms — task routing", "",
              "Derived from verified human decision episodes, not immutable traits.",
              "Current instructions and evidence take precedence. The JSON ledger is authoritative.", ""] + working_link
@@ -539,14 +760,71 @@ def render(workspace, state):
         lines += ["[Legacy axioms](LEGACY_AXIOMS_2026-09-17.md) are preserved as historical",
                   "operations/technical guidance with unresolved personal attribution.",
                   "They are not active personal axioms or independent confirmations.", ""]
-    atomic_write_text(workspace / "axioms/AXIOMS.md", "\n".join(lines))
+    _view(workspace / "axioms/AXIOMS.md", lines)
+
+
+def _input_digest(source):
+    return source.get("context_digest") or source.get("section", {}).get("sha256") or source["sha256"]
+
+
+def _pending(records, report, state):
+    """Reserve attention for a correction/outcome and an older source in each active project."""
+    eligible = []
+    for record in records:
+        key = record["source_id"]
+        pause = state.get("deferrals", {}).get(key)
+        if pause and pause["context_digest"] == _input_digest(record) and pause["retry_after"] > now():
+            continue
+        eligible.append(record)
+    report["deferred_waiting"] = len(records) - len(eligible)
+    report["oldest_pending"] = min((s["timestamp"] for s in records if s.get("timestamp")), default=None)
+    report["eligible"] = len(eligible)
+    attempts = state.get("source_attempts", {})
+    eligible.sort(key=lambda s: s.get("timestamp") or "", reverse=True)
+    eligible.sort(key=lambda s: (not (s.get("priority") or SIGNAL.search(s["excerpt"])
+                                      or s["source_id"] in state.get("section_progress", {})),
+                                 attempts.get(s["source_id"], "")))
+    if not eligible:
+        return []
+    first = eligible.pop(0)
+    group = [first]
+    if eligible:
+        # Historical capacity also rotates when every source in a project is of one kind.
+        older = min(eligible, key=lambda s: (s["kind"] == first["kind"], s.get("timestamp") or ""))
+        group.append(older)
+        eligible.remove(older)
+    while eligible:
+        next_item = next((s for s in eligible if s["kind"] != group[-1]["kind"]), eligible[0])
+        group.append(next_item)
+        eligible.remove(next_item)
+    return group
+
+
+def _remote_state(repo, state):
+    """Only send the remote reader its own paths and progress, never local session paths."""
+    allowed = {k for k, v in state["reviews"].items() if v.get("repo") == repo["name"]}
+    allowed.update(i["source_id"] for e in state["events"] for i in e["evidence"]
+                   if i["source"].get("repo") == repo["name"])
+    result = {"reviews": dict.fromkeys(allowed),
+              "section_progress": {k: {"hashes": v["hashes"]}
+                                   for k, v in state.get("section_progress", {}).items()
+                                   if v["repo"] == repo["name"]}}
+    for key in ("scans", "scan_attempts"):
+        result[key] = {p: v for p, v in state.get(key, {}).items()
+                       if any(Path(p).is_relative_to(r) for r in repo.get("dialog_roots", []))}
+    return result
 
 
 def collect(args):
     w = args.workspace.resolve()
     state = ledger(w)
     config = read(w / "config/repos.json")
+    if not config or not config.get("repos"):
+        raise ValueError("Missing memory workspace or empty registry")
+    if args.max_sources < 1 or args.session_limit < 0:
+        raise ValueError("Invalid intake limits")
     groups, scans, coverage = [], [], []
+    catalog = None
     for repo in config["repos"] + config.get("remote_repos", []):
         if args.repo and repo["name"] not in args.repo:
             continue
@@ -558,41 +836,32 @@ def collect(args):
                 result = subprocess.run(
                     ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", repo["host"],
                      shlex.join(command)], text=True, capture_output=True, timeout=60,
-                    input=json.dumps({"reviews": dict.fromkeys(state["reviews"]),
-                                      "scans": state["scans"],
-                                      "scan_attempts": state.get("scan_attempts", {})}),
+                    input=json.dumps(_remote_state(repo, state)),
                 )
                 if result.returncode:
                     raise ValueError("SSH export failed: " + result.stderr[-300:])
                 data = json.loads(result.stdout)
                 records, remote_scans, report = data["records"], data["scans"], data["coverage"]
+                if data.get("turn_protocol") != 2:
+                    report.update(status="partial", reason="Legacy exporter cannot verify turn completion")
+                    records = [s for s in records if s["kind"] == "document"]
+                    remote_scans = []
                 for s in records:
                     s.update(host=repo["host"], remote_python=repo["python"],
                              remote_script=repo["decision_script"])
                 records = [s for s in records if s["source_id"] not in state["reviews"]]
                 scans.extend(remote_scans)
             else:
+                if catalog is None:
+                    catalog = _catalog(config.get("dialog_roots", [])) if args.session_limit else ([], [])
                 records, new_scans, report = inventory_repo(
-                    repo, config.get("dialog_roots", []), state, args.session_limit)
+                    repo, config.get("dialog_roots", []), state, args.session_limit, catalog=catalog)
+                if not args.session_limit:
+                    report.update(status="partial", reason="Dialogue discovery not requested")
                 scans.extend(new_scans)
-            # Alternate dialog and note evidence; maintenance docs cannot use all capacity.
-            dialogs = sorted([s for s in records if s["kind"] == "user_message"],
-                             key=lambda s: s["timestamp"] or "", reverse=True)
-            docs = sorted([s for s in records if s["kind"] == "document"],
-                          key=lambda s: s["timestamp"], reverse=True)
-            # Deferred sources retain eligibility without taking every future slot.
-            source_attempts = state.get("source_attempts", {})
-            dialogs.sort(key=lambda s: source_attempts.get(s["source_id"], ""))
-            docs.sort(key=lambda s: source_attempts.get(s["source_id"], ""))
-            group = []
-            while dialogs or docs:
-                if dialogs:
-                    group.append(dialogs.pop(0))
-                if docs:
-                    group.append(docs.pop(0))
-            groups.append(group)
+            groups.append(_pending(records, report, state))
             coverage.append(report)
-        except (OSError, ValueError, subprocess.SubprocessError) as exc:
+        except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError) as exc:
             coverage.append({"repo": repo["name"], "status": "unavailable", "reason": str(exc)})
     selected = []
     seen = set()
@@ -603,28 +872,77 @@ def collect(args):
                 if source["source_id"] not in seen:
                     selected.append(source)
                     seen.add(source["source_id"])
-    packet = {"schema_version": SCHEMA, "run_id": now().replace(":", "-") + "-" + uuid.uuid4().hex[:6],
+    waiting = sum(r.get("deferred_waiting", 0) for r in coverage)
+    for report in coverage:
+        report["selected"] = sum(s["repo"] == report["repo"] for s in selected)
+    packet = {"schema_version": SCHEMA, "registry_digest": digest(config), "run_id": now().replace(":", "-") + "-" + uuid.uuid4().hex[:6],
               "state_digest": digest(state), "sources": selected, "scans": scans,
-              "coverage": coverage, "remaining_discovered_sources": sum(map(len, groups)),
+              "coverage": coverage, "remaining_discovered_sources": sum(map(len, groups)) + waiting,
+              "deferred_waiting": waiting, "selected_count": len(selected),
               "created_at": now()}
+    packet["run_id"] += "-" + _pin(packet)
     output = args.output.resolve()
-    if not output.is_relative_to(w):
-        raise ValueError("Packet must stay in the personal workspace")
-    atomic_write_json(output, packet)
+    with workspace_lock(w):
+        if (not output.is_relative_to(w / "runs") or output.exists()
+                or args.output.is_symlink() or output.suffix != ".json"):
+            raise ValueError("Use a new JSON packet path in runs/")
+        atomic_write_json(output, packet)
     print(json.dumps({k: packet[k] for k in ("run_id", "coverage", "remaining_discovered_sources")}, indent=2))
     print(f"Wrote {len(selected)} sources to {output}")
 
 
+def monthly_reply(args):
+    """Pass one explicit completed answer to L1. Do not register the hub for general intake."""
+    w = args.workspace.resolve()
+    config = read(w / "config/repos.json")
+    output = args.output.resolve()
+    if not output.is_relative_to(w / "runs") or output.exists():
+        raise ValueError("Use a new packet path in runs/")
+    source = explicit_user_source(args.path, args.line, w.name, config["dialog_roots"], w)
+    if source["sha256"] != args.sha256 or source["episode_id"] != args.episode:
+        raise ValueError("The supplied reply pointer changed")
+    with workspace_lock(w):
+        state = ledger(w)
+        if source["source_id"] in state["reviews"]:
+            raise ValueError("Already reviewed this reply")
+        packet = dict(schema_version=SCHEMA, run_id=uuid.uuid4().hex, created_at=now(),
+                      registry_digest=digest(config),
+                      state_digest=digest(state), sources=[source], scans=[],
+                      coverage=[{"repo": w.name, "status": "one_explicit_monthly_reply"}],
+                      remaining_discovered_sources=0)
+        packet["run_id"] += "-" + _pin(packet)
+        if output.exists() or args.output.is_symlink():
+            raise ValueError("Use a new packet path in runs/")
+        atomic_write_json(output, packet)
+    print("One completed reply selected. Verify the question and scope before L1 apply.")
+
+
+def resume_publication(workspace, run_id):
+    """Replay the latest committed approval, never a new draft or an old decision."""
+    import principle_changes as changes
+    with workspace_lock(workspace):
+        state = ledger(workspace)
+        last = next((r for r in reversed(state["runs"]) if r.get("approved_change")), None)
+        if not last or last["run_id"] != run_id:
+            raise ValueError("Expected the latest committed approval run ID")
+        changes.publish(workspace, state, last["approved_change"], resume=True)
+        render(workspace, state)
+
+
 def apply(args):
     w = args.workspace.resolve()
+    if not w.is_dir():
+        raise ValueError("Missing memory workspace")
     proposal = read(args.proposal)
     with workspace_lock(w):
         state = ledger(w)
+        approval = None
         if args.packet:
             packet = read(args.packet)
             if packet["state_digest"] != digest(state) or proposal.get("run_id") != packet["run_id"]:
                 raise ValueError("Stale ledger snapshot or wrong run ID")
-            sources = validate_events(packet, proposal)
+            _check_scope(w, packet, proposal)
+            sources = validate_events(packet, proposal, state)
             existing = {e["id"] for e in state["events"]}
             validate_event_relations(state["events"] + proposal.get("events", []))
             retain_principle_history(state, [], packet["run_id"], now())
@@ -633,36 +951,36 @@ def apply(args):
                     raise ValueError("Event ID already exists")
                 for item in event["evidence"]:
                     item["source"] = {k: v for k, v in sources[item["source_id"]].items()
-                                      if k not in {"excerpt", "excerpt_truncated"}}
+                                      if k not in {"excerpt", "excerpt_truncated", "priority",
+                                                   "context_digest", "text_digest", "prior_event_ids"}}
                 state["events"].append(event)
-            for review in proposal["reviews"]:
-                if review["disposition"] != "deferred":
-                    state["reviews"][review["source_id"]] = {**review, "run_id": packet["run_id"]}
-            for source in packet["sources"]:
-                state.setdefault("source_attempts", {})[source["source_id"]] = packet.get("created_at", now())
-            for scan in packet["scans"]:
-                state.setdefault("scan_attempts", {})[scan["path"]] = packet.get("created_at", now())
-                if set(scan["source_ids"]) <= set(state["reviews"]):
-                    state["scans"][scan["path"]] = scan["signature"]
-            state["runs"].append({"run_id": packet["run_id"], "at": now(),
-                                  "coverage": packet["coverage"],
-                                  "events_added": len(proposal.get("events", [])),
-                                  "remaining_discovered_sources": packet["remaining_discovered_sources"]})
+            _record_reviews(state, packet, proposal, sources)
         else:
             if proposal.get("state_digest") != digest(state):
                 raise ValueError("Stale reflection snapshot")
+            import principle_changes as changes
+            from weekly_review import prepare, verify_new_support
             principles = proposal.get("principles", [])
             validate_principles(state, principles)
             validate_event_relations(state["events"])
-            retain_principle_history(state, principles, proposal["run_id"], now())
-            # Updates merge by ID; omitted principles are not silently deleted.
+            verify_new_support(w, state, principles)
+            approval = changes.authorize(w, state, proposal)
+            run = {"run_id": proposal["run_id"], "at": now(), "kind": "reflection"}
+            if approval:
+                run["approved_change"] = approval
+            if "weekly" in proposal:
+                prepare(w, state, run, proposal["weekly"], args.validate_only)
             merged = {p["id"]: p for p in state["principles"]}
-            merged.update({p["id"]: p for p in principles})
+            updates = [p for p in principles if merged.get(p["id"]) != p]
+            retain_principle_history(state, updates, run["run_id"], run["at"])
+            merged.update({p["id"]: p for p in updates})
             state["principles"] = list(merged.values())
-            state["runs"].append({"run_id": proposal["run_id"], "at": now(), "kind": "reflection"})
+            state["runs"].append(run)
         refresh_axiom_health(state, full_source, now())
         if not args.validate_only:
             atomic_write_json(w / LEDGER, state)  # sole authoritative transaction
+            if approval:
+                changes.publish(w, state, approval)
             render(w, state)  # repairable views; never use views as independent evidence
     print("VALID" if args.validate_only else "APPLIED; ledger committed and views regenerated")
 
@@ -681,6 +999,19 @@ def main():
     p.add_argument("--proposal", type=Path, required=True)
     p.add_argument("--packet", type=Path)
     p.add_argument("--validate-only", action="store_true")
+    p = sub.add_parser("resume-publication")
+    p.add_argument("--workspace", type=Path, required=True)
+    p.add_argument("--run-id", required=True)
+    p = sub.add_parser("describe-change")
+    p.add_argument("--workspace", type=Path, required=True)
+    p.add_argument("--proposal", type=Path, required=True)
+    p = sub.add_parser("monthly-reply")
+    p.add_argument("--workspace", type=Path, required=True)
+    p.add_argument("--path", type=Path, required=True)
+    p.add_argument("--line", type=int, required=True)
+    p.add_argument("--sha256", required=True)
+    p.add_argument("--episode", required=True)
+    p.add_argument("--output", type=Path, required=True)
     p = sub.add_parser("render")
     p.add_argument("--workspace", type=Path, required=True)
     p = sub.add_parser("remote-export")
@@ -693,7 +1024,21 @@ def main():
     p.add_argument("--source-json", required=True)
     p.add_argument("--max-chars", type=int, default=6000)
     args = parser.parse_args()
-    if args.command == "collect":
+    if hasattr(args, "workspace") and not (args.workspace / "config/repos.json").is_file():
+        raise ValueError("Missing memory workspace registry")
+    if args.command == "resume-publication":
+        resume_publication(args.workspace.resolve(), args.run_id)
+    elif args.command == "monthly-reply":
+        monthly_reply(args)
+    elif args.command == "describe-change":
+        import principle_changes as changes
+        w = args.workspace.resolve()
+        with workspace_lock(w):
+            state, proposal = ledger(w), read(args.proposal)
+            if proposal.get("state_digest") != digest(state):
+                raise ValueError("Stale reflection snapshot")
+            print(json.dumps(changes.describe(w, state, proposal), indent=2, ensure_ascii=False))
+    elif args.command == "collect":
         collect(args)
     elif args.command == "apply":
         apply(args)
@@ -705,7 +1050,7 @@ def main():
         state = json.load(sys.stdin) if args.state_stdin else {"reviews": {}, "scans": {}}
         records, scans, coverage = inventory_repo(
             repo, repo.get("dialog_roots", []), state, args.session_limit)
-        print(json.dumps({"records": records, "scans": scans, "coverage": coverage}))
+        print(json.dumps({"records": records, "scans": scans, "coverage": coverage, "turn_protocol": 2}))
     else:
         source = json.loads(args.source_json)
         if args.command == "read-context":
@@ -713,11 +1058,11 @@ def main():
             print(json.dumps(read_context(source, args.max_chars)))
         else:
             source.pop("host", None)
-            print(json.dumps({"text": full_source(source)}))
+            print(json.dumps({"text": review_text(source)}))
 
 
 if __name__ == "__main__":
     try:
         main()
-    except (ValueError, OSError) as exc:
+    except (ValueError, OSError, RuntimeError, KeyError, TypeError) as exc:
         sys.exit(str(exc))

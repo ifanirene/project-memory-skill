@@ -102,3 +102,25 @@ def test_monitored_mode_reports_contract_and_manifest_drift(tmp_path: Path) -> N
     assert "analysis_manifest.json" in result.stdout
     assert "ignored without an exception" in result.stdout
     assert "1 direct runs/* variant directories" in result.stdout
+
+
+def test_monitored_audit_uses_output_roots_and_never_scaffolds_across_links(tmp_path):
+    repo = tmp_path / "repo"
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    repo.mkdir()
+    (repo / "docs").symlink_to(outside, target_is_directory=True)
+    (repo / "AGENTS.md").symlink_to(outside / "guide.md")
+    for name in ("output", "reports"):
+        directory = repo / name / "runs" / "v1"
+        directory.mkdir(parents=True)
+        (directory / "analysis_manifest.json").write_text("{}")
+    nested = repo / "output" / "runs" / "v2"
+    (nested / ".git").mkdir(parents=True)
+    (nested / "analysis_manifest.json").write_text("{}")
+    result = run_helper("--repo", str(repo), "--mode", "monitored", "--yes",
+                        "--with-pipeline-docs", "--output-root", "reports")
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "2 analysis_manifest.json file(s)" in result.stdout
+    assert "2 direct runs/*" in result.stdout and "0 have no" in result.stdout
+    assert "skipped link" in result.stdout and list(outside.iterdir()) == []

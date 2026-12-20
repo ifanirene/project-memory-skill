@@ -73,3 +73,79 @@ def test_directory_artifacts_and_inputs_exist_without_content_verification(tmp_p
         if check["role"] in {"input", "output"}:
             assert check["status"] == "not_checked" and check["exists"]
             assert "Directory exists" in check["reason"]
+
+
+def test_scope_guards_every_file_role_before_metadata_or_content_reads(tmp_path, monkeypatch):
+    root = tmp_path / "repo"
+    root.mkdir()
+    manifest, source = fixture(root)
+    external = tmp_path / "sibling"
+    external.mkdir()
+    linked = root / "link"
+    linked.symlink_to(external, target_is_directory=True)
+    nested = root / "embedded"
+    (nested / ".git").mkdir(parents=True)
+    forbidden = [external / "input", linked / "input", nested / "input",
+                 root / ".." / "sibling" / "input", root / ".git" / "config"]
+    script_hash = manifest["execution"]["script_sha256"]
+    manifest["execution"].update(script=str(forbidden[0]), implementation_script=str(forbidden[1]),
+                                 step_scripts=[{"script": str(forbidden[2])}])
+    manifest["inputs"].extend({"path": str(path), "sha256": script_hash} for path in forbidden)
+    manifest["outputs"] = {"directory": "output", "artifacts": [str(p) for p in forbidden]}
+    original_stat, original_open = Path.stat, Path.open
+
+    def check(path):
+        assert path not in forbidden
+        assert not path.is_relative_to(external)
+
+    def stat(path, *args, **kwargs):
+        check(path)
+        return original_stat(path, *args, **kwargs)
+
+    def opened(path, *args, **kwargs):
+        check(path)
+        return original_open(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "stat", stat)
+    monkeypatch.setattr(Path, "open", opened)
+    report = verify_files(manifest, 1024, scope=root)
+    assert report["failures"] == 0 and report["not_checked"] == 13
+    for row in report["checks"]:
+        if row["path"] == str(source):
+            assert row["status"] == "verified"
+        else:
+            assert row["status"] == "not_checked" and "scope" in row["reason"]
+            assert "exists" not in row
+
+
+def test_declared_output_hashes_cover_exact_artifacts_and_detect_drift(tmp_path):
+    manifest, _ = fixture(tmp_path)
+    output = tmp_path / "output"
+    (output / "sub").mkdir(parents=True)
+    paths = ["result.csv", "sub/result.csv", "other.csv"]
+    for item in paths:
+        (output / item).write_text(item)
+    hashes = {item: hashlib.sha256(item.encode()).hexdigest().upper() for item in paths}
+    manifest["outputs"].update(artifacts=paths, sha256={paths[0]: hashes[paths[0]]},
+                               file_records=[{"path": str(output / paths[1]), "sha256": hashes[paths[1]]}])
+    manifest["output_sha256"] = {paths[2]: hashes[paths[2]]}
+    (output / paths[1]).write_text("changed")
+    path = tmp_path / "analysis_manifest.json"
+    path.write_text(json.dumps(manifest))
+    result = subprocess.run([sys.executable, str(SCRIPT), "--scope", str(tmp_path),
+                             "--verify-files", str(path)], capture_output=True, text=True)
+    report = json.loads(result.stdout.split("FILE_CHECK ", 1)[1])
+    assert result.returncode == 1 and report["failures"] == 1 and report["not_checked"] == 0
+    assert [row["status"] for row in report["checks"] if row["role"] == "output"] == [
+        "verified", "drift", "verified"]
+
+
+def test_conflicting_or_unlisted_output_hashes_remain_unchecked(tmp_path):
+    manifest, _ = fixture(tmp_path)
+    (tmp_path / "output").mkdir()
+    (tmp_path / "output/result.csv").write_text("unexpected")
+    manifest["outputs"]["sha256"] = {"result.csv": "a" * 64}
+    manifest["output_hashes"] = {"result.csv": "b" * 64, "missing.csv": "a" * 64}
+    report = verify_files(manifest, 200, scope=tmp_path)
+    assert report["not_checked"] == 2 and report["failures"] == 0
+    assert all("sha256" not in row for row in report["checks"] if row["role"] == "output")

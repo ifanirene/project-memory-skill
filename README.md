@@ -1,51 +1,53 @@
 # Project Memory
 
-**What if your next AI session remembered both the work and the reasoning behind it?**
+Resume a project with the current answer, the evidence behind it, and the next open question. Project Memory is a skill for coding agents. It keeps the work in your repository and can draw on past decisions from a separate private workspace.
 
-Project Memory is a skill for long-running research, analysis, and engineering projects. It helps you and your agent keep track of what is current, what to trust, and why decisions were made—so each session can build on the last.
+![Project notes preserve the answer and evidence. Private review compares choices and exceptions. A relevant case informs the next decision, and the outcome returns to the project note.](docs/assets/decision-workflow.png)
 
-The results are somewhere, the explanation is buried in a chat, and you are correcting the same assumption again. Saving conversations preserves history. Making that history useful requires structure and reflection.
+## What should the next session remember?
 
-![Two forms of context support the next task. Project context (organization adapted from Noble 2009) keeps stable homes for code, data, results, and docs; links an index to workstream notes and run variants; records code, inputs, parameters, and environment in manifests; and validates records and file hashes. Private personal context captures choices, reasons, and costs; checks cases and exceptions; distills principles with reasons and limits; and retrieves or revises them as work continues. Deeper values are explored together.](docs/assets/project-memory-overview.png)
+Imagine a benchmark reports **95 passes out of 100**. A reviewer asks what happened to the other 20 eligible examples.
 
-**Two kinds of context**
+The **project note** links to the run, lists the exclusions, and explains why they occurred. **Private review** asks which part of that reasoning would transfer to another project. Before claiming coverage, compare the eligible population with the cases that reached the check. For a deliberately restricted test, name the subset.
 
-**Project context: What did we do?** The design adapts [Noble (2009)](https://doi.org/10.1371/journal.pcbi.1000424): organize work so a newcomer can understand what happened and why, and prepare for experiments to be repeated. In our structure, code, data, results, and documentation have stable homes. An analysis index leads to each workstream's parent note, named run variants, and evidence. Notes explain the current answer and decisions; selective manifests capture code, inputs, parameters, and environment. Record validation and file-hash checks help detect broken links and changed files.
+Next time you ask *“Can we claim this covers the whole dataset?”*, the agent can recall that case. If it changes the conclusion, one sentence in the existing note captures the outcome.
 
-**Personal context: Why did we choose it?** An optional private workspace preserves choices, reasons, and accepted costs across projects. Reflection checks cases, corrections, and exceptions, then distills working principles with explicit reasons and limits. Tasks retrieve relevant guidance; later evidence can revise or retire it. Deeper interpretations of your values are discussed with you.
+> We limited the pass rate to tested examples because 20 eligible cases had no result.
 
-**Why this approach**
+An exact re-export of the chart skips the lookup.
 
-The goal is context that changes the next decision. A chat archive can recover a conversation; organized project memory connects the current answer to its evidence and provenance. A saved instruction records what you wanted; a working principle also explains when and why it applies. Keeping sources and exceptions attached makes that guidance easier to inspect and correct as your work changes.
+## How the workflow stays useful
 
-**Try it**
+| When | What the agent does | Why it matters |
+| --- | --- | --- |
+| An open choice | Ask a specific question. Retrieve up to three principles and one reviewed case. Skip weak matches. | An exception can change the next step. Current evidence and instructions take priority. |
+| Daily private review | Read completed turns and changed notes in small batches. Capture the choice, alternative, reason and cost. | Routine settings stay with the run. Unfinished reviews stay visible. |
+| Weekly reflection | Compare decisions by question. Try a lesson on a different task and look for a case where the opposite choice makes sense. | A narrow example can stay a case. A principle needs a reason and a boundary. |
+| Weekly project upkeep | Check whether the answer is easy to find and whether the note repeats itself. Preserve evidence and exceptions when trimming. | A clear, unchanged note needs no rewrite. |
 
-Install the stable release with Python 3.10+ and Git (macOS or Linux):
+**Check what happened in use.** Record when guidance changed an action, failed, or left a question unresolved. A correction brings the earlier decision back for review. An agent following a rule tells you little about whether it helped.
+
+**Keep control of your principles.** You approve exact changes to existing guidance and its interpretation. The first successful weekly review each month can raise lasting priorities for discussion. Silence never counts as endorsement.
+
+## Start with one project
+
+Install the **0.3.0 workflow from `main`** with Git and Python 3.10+ on macOS or Linux.
 
 ```sh
-git clone --branch v0.2.1 --depth 1 https://github.com/ifanirene/project-memory-skill.git
+git clone --depth 1 --branch main https://github.com/ifanirene/project-memory-skill.git
 python3 project-memory-skill/scripts/install.py
 ```
 
-The installer uses `$CODEX_HOME/skills/project-memory` (default:
-`~/.codex/skills/project-memory`). The skill is available on your next turn.
-For Claude Code, add `--dest ~/.claude/skills/project-memory` to the install
-command. Existing installations are preserved; see
-[setup and upgrades](docs/agent-setup.md#install-the-complete-skill).
+The default destination is `$CODEX_HOME/skills/project-memory` or `~/.codex/skills/project-memory`. For Claude Code, add `--dest "$HOME/.claude/skills/project-memory"` to the install command. The installer preserves existing copies. See [setup and upgrades](docs/agent-setup.md#install-the-complete-skill).
 
-Start with one repository. Give your agent the [Agent Setup Guide](docs/agent-setup.md), or point it at [the skill](SKILL.md), and ask:
+On your next turn, ask your agent to start small.
 
-> Use Project Memory to make this project easy to resume. Show me what we did, its evidence, why key choices were made, and the next decision.
+> Use Project Memory to help me resume one workstream. Show me the current answer, its evidence, the decision that shaped it, and what I still need to decide.
 
-Project documentation works on its own. Add private personal memory and scheduled upkeep when you need them.
+## Where the evidence lives
 
-**Versions**
+The [project layout](references/repo_structure.md) adapts [Noble’s guide to organizing computational biology projects](https://doi.org/10.1371/journal.pcbi.1000424). The index leads to a workstream note, which links to results and [run manifests](references/analysis_manifest.md). A matching hash verifies file contents. The interpretation still needs review.
 
-The earlier baseline is preserved as `v0.1.0` and `codex/archive-v0.1.0`.
-The current release is `v0.2.1`; `main` moves forward.
-Install a tag for a fixed version. Read the installed `VERSION` file to check it.
-See [changes](CHANGELOG.md) and [release policy](docs/releases.md).
+Project notes work on their own. Enable [private memory](references/personal_memory_workflows.md) and [scheduled upkeep](references/scheduled_loops.md) separately. Choose which sources the agent can read. Your configured model may process selected material even when you store it locally. Keep private examples out of shared notes.
 
-**Your files and control**
-
-Project notes stay in your repository. Personal evidence and principles live in a separate private workspace with sources you choose. Your agent reads selected material through its configured model; local storage does not mean offline inference.
+[Agent setup](docs/agent-setup.md) · [Skill instructions](SKILL.md) · [Changelog](CHANGELOG.md) · [Versions and releases](docs/releases.md)

@@ -1,5 +1,4 @@
 """User-waived historical debt is retained, auditable, and not silently requeued."""
-import json
 from argparse import Namespace
 from pathlib import Path
 import sys

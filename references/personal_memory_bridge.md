@@ -23,7 +23,8 @@ reasoning and boundaries are clear. A specific arrangement can remain a case.
   capture choices, costs, corrections, rejection and uncertainty.
 - L2 Reflector: weekly comparison of independent human decision episodes,
   including counterexamples, changed context, useful applications, and corrections.
-  Maintain the readable library and summarize meaningful additions and changes.
+  Summarize new guidance. Show the exact old and proposed versions and obtain
+  explicit approval before changing any existing principle or interpretation.
 - L3 core commitments: monthly interpretation of values and outlook, reviewed
   with the user. Frequency and elapsed time do not establish depth. Do not
   automatically promote technical rules into core values.
@@ -56,12 +57,13 @@ its registered scope without asking for approval for every observation.
 Setup and task instructions are reproducible from
 [personal_memory_workflows.md](personal_memory_workflows.md). Use `task-context`
 with selected stable IDs to check current evidence and load full documents.
+For an open decision, `--question` can find a reviewed example even without IDs.
 Record material use or correction in a registered project note, so the existing
 daily collector can bring it back into evidence review. No separate use ledger is needed.
 
 Start at `principles/INDEX.md` in the configured workspace. Open only relevant
 principle documents, not the whole library or generated evidence history. L2 is
-available without individual approval; current instructions and evidence prevail.
+available for a new scoped judgment. Existing guidance requires exact approval for revision. Current instructions and evidence prevail.
 Origin and tentative scope stay inside each document. A candidate is not an
 endorsed preference. Do not turn tentative guidance into global instructions.
 See [the library guidance](decision_memory.md#working-principle-library) for the

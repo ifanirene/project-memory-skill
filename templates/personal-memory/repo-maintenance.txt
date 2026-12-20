@@ -1,13 +1,12 @@
-Automation context: weekly repo-document maintenance.
-
-Use the project-memory skill at {{SKILL_ROOT}}/SKILL.md.
+Automation context: weekly project documentation maintenance.
+Skill: {{SKILL_ROOT}}/SKILL.md
 Repository: {{REPO_ROOT}}
 Registered name: {{REPO_NAME}}
 Memory workspace: {{WORKSPACE}}
 Controller Python: {{PYTHON}}
 
-Read this repository's AGENTS.md. Follow "Scheduled worker entry" in
-{{SKILL_ROOT}}/references/scheduled_loops.md, then its Phase B procedure.
-This worker owns only the named repository and its collector queue items.
-Recheck registration and maintenance_enabled before doing work. Preserve nested
-repository boundaries. Write the run log under the memory workspace's logs/runs/.
+Read this project's AGENTS.md. Use Scheduled worker entry and Phase B in
+{{SKILL_ROOT}}/references/scheduled_loops.md.
+Work only in this registered project and its assigned hub state and logs.
+Check the current answer and repetition. Preserve evidence and previous
+edits. Report changes or consequential gaps briefly in English.

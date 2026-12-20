@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.3.0 — Unreleased
+
+- Review completed decisions from current, archived and compressed histories. Resume long notes by section. Keep incomplete sources visible.
+- Compare choices across projects and screen corrections by event ID and version. Separate operational feedback from human support. Look up a relevant reviewed case before an open decision.
+- Require explicit approval of the precise change to published principles. Keep approved text and acknowledged evidence distinct.
+- Route documentation work to individual projects. Check current answers, repetition, preimages and cited passages. Track changed schema failures and declared output hashes.
+- Regenerate local entry prompts during setup. Existing schedules and protected project instructions stay under the user's control.
+
 ## 0.2.1 — 2026-10-29
 
 - Remove private audits, internal planning records, and an operational diagram

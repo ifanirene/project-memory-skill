@@ -59,6 +59,8 @@ provenance at the end; do not organize lessons as a dated feed.
   typed decision guidance.
 - `stale_runbook_state`: the current run, trust status, or next action is
   absent or contradicted by later entries.
+- `repeated_guidance` identifies avoidable repetition, including duplicate reviews
+  that make a clear answer needlessly expensive to read or maintain.
 - `oversized_memory_doc`: size makes the current state hard to find. Line count
   alone is not enough to queue this issue.
 - `missing_required_manifest`: a provenance-sensitive active variant relies on
@@ -66,14 +68,15 @@ provenance at the end; do not organize lessons as a dated feed.
 - `manifest_contract_drift`: the repo contract does not require, validate, or
   Git-track selective manifests.
 
-Every queued quality issue needs evidence about findability. A `NOTES.md`
+Check findability and repetition independently. Point to a concrete problem
+before queuing work. One clear answer can still hide repeated detail. A `NOTES.md`
 quality item must also include a rewrite brief with purpose, current claim,
 canonical artifacts, trust basis, kill list, and missing evidence.
 
 ## Rewrite test
 
 Do not preserve text merely because it already exists. Keep only content that
-helps the note answer:
+helps a reader answer the following questions.
 
 - What is this analysis trying to establish?
 - What is the current answer?
@@ -82,8 +85,8 @@ helps the note answer:
 - What should I trust, and with what caveat?
 - What is the next unresolved decision?
 
-Delete or demote everything else. Process at most one or two large-note
-rewrites per repo-maintenance run. Preserve information by rule only in
-`AGENTS.md`, where protected environment, security, execution, validation,
-infrastructure, and approval requirements still require explicit permission to
-change.
+Update one current cross-document review when required. Retain earlier exceptions,
+reasons, attribution and unique provenance where they matter. Protect the pre-edit
+version and verify a current choice, an older exception and a limitation after
+rewriting. Limit scheduled work to two large rewrites per repo each week.
+Changes to protected guidance in `AGENTS.md` still require exact user approval.

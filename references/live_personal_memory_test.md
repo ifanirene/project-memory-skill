@@ -19,9 +19,10 @@ Do not add a second evidence ledger or manufacture a principle to fill a quota.
    Show the retained event and original-source identity. Do not substitute a mock
    ledger. When no real judgment is present, report that result and select another
    bounded source; never invent a signal to complete the test.
-5. Explain a supported reusable idea in a new or existing principle document.
-   Prefer updating an overlapping entry. Preserve cases, boundaries, and source
-   standing. Use the validated ledger-review contract for personal interpretations.
+5. Compare the idea with existing principles. Add a verified example when that
+   supplies the missing distinction. A new principle needs distinct reasoning.
+   Show any revision of an existing principle for exact approval before applying it.
+   Preserve cases, boundaries and source standing. Use the validated ledger-review contract for personal interpretations.
    Check the exact evidence snapshot before acknowledging the document's review.
 6. In a separate bounded task, let an agent use normal task instructions to select
    relevant guidance from the index. Do not prescribe the expected principle ID.
@@ -39,8 +40,7 @@ merely to leave the ledger unchanged.
 
 ## Completion claim
 
-Report each link separately: context read, signal retained, principle revised,
-independent task action, and feedback available for review. State which provider
+Report context read, signal retained, guidance or case selected, independent task action and feedback available for review separately. State which provider
 and sources were exercised. Separate source availability, interpretation quality,
 workflow mechanics, and downstream benefit. One successful task application does
 not establish a general performance gain or future scheduled execution.

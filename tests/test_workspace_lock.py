@@ -10,7 +10,7 @@ import pytest
 
 SCRIPTS = Path(__file__).resolve().parents[1] / "scripts"
 sys.path.insert(0, str(SCRIPTS))
-from memoryctl import MemoryCtlError, workspace_lock
+from memoryctl import MemoryCtlError, workspace_lock  # noqa: E402
 
 
 def marker(workspace, value):
