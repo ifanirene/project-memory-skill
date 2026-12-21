@@ -4,7 +4,7 @@
 Inputs: config/repos.json, configured Codex/Claude Code sessions and maintained notes.
 Outputs: bounded pointer/excerpt packets; one atomic decision ledger; Markdown views.
 Parameters: source and session limits bound semantic review, not proof of coverage.
-Dependencies: Python 3.10+ standard library; sibling memoryctl.py; SSH for SCG.
+Dependencies: Python 3.10+ standard library; sibling memoryctl.py; SSH for remote readers.
 Example: python decision_memory.py collect --workspace hub --output hub/runs/new/packet.json
 """
 from __future__ import annotations
@@ -192,8 +192,13 @@ def _dialogue(source, *, context=False, include_unfinished=False):
                 raise ValueError("Ambiguous source row identity")
         if matches:
             target = matches[0]
+            scope = source.get("evidence_scope")
+            if scope and not all(_belongs(row.get("cwd"), scope) for row in (header, target)):
+                raise ValueError("Source session outside registered project")
             if target["completion"] != "complete" and not include_unfinished:
                 raise ValueError("Source turn " + target["completion"])
+            if context:
+                target["launch_cwd"] = header.get("cwd")
             return path, target, rows
         if path == original:
             error = "Source row changed or author not eligible"
@@ -285,14 +290,21 @@ def _catalog(session_roots):
     return entries, health
 
 
-def _belongs(cwd, repo):
+def _belongs(cwd, repo, *, remote=False):
     if not isinstance(cwd, str):
         return False
     path = Path(cwd)
     if not path.is_absolute() or ".." in path.parts:
         return False
-    return any(path.is_relative_to(root) and path.resolve().is_relative_to(Path(root).resolve())
-               for root in [repo["root"], *repo.get("cwd_aliases", [])])
+    roots = [repo["root"], *repo.get("cwd_aliases", [])]
+    exact = repo.get("exact_cwd", False)
+    if not isinstance(exact, bool):
+        raise ValueError("exact_cwd must be a boolean")
+    if exact:
+        return any(path == Path(root) for root in roots)
+    # Remote paths are resolved by the reader on their own filesystem.
+    return any(path.is_relative_to(root) and (remote or path.resolve().is_relative_to(Path(root).resolve()))
+               for root in roots)
 
 
 def _choose(pending, attempts, limit):
@@ -380,18 +392,120 @@ def inventory_repo(repo, session_roots, state, session_limit, *, catalog=None):
     }
 
 
+REMOTE_FIELDS = ("host", "remote_python", "remote_script")
+
+
+def _absolute(value):
+    return (isinstance(value, str) and Path(value).is_absolute() and ".." not in Path(value).parts
+            and len(Path(value).parts) > 1 and not re.search(r"[\x00-\x1f]", value))
+
+
+def _session_path(path, roots):
+    return (_absolute(path) and path.endswith((".jsonl", ".jsonl.zst"))
+            and "subagents" not in Path(path).parts and not Path(path).name.startswith("agent-")
+            and any(Path(path).is_relative_to(root) for root in roots))
+
+
+def _remote_endpoint(repo):
+    host = repo["host"]
+    if (not isinstance(host, str) or not re.fullmatch(r"(?:[\w.][\w.-]*@)?[\w][\w.-]*", host)
+            or not all(_absolute(repo[k]) for k in ("python", "decision_script", "root"))
+            or not isinstance(repo.get("cwd_aliases", []), list)
+            or not all(map(_absolute, repo.get("cwd_aliases", [])))
+            or not isinstance(repo.get("exact_cwd", False), bool)
+            or not isinstance(repo.get("dialog_roots", []), list)
+            or not all(map(_absolute, repo.get("dialog_roots", [])))):
+        raise ValueError("Invalid remote reader registration")
+    return dict(host=host, remote_python=repo["python"], remote_script=repo["decision_script"])
+
+
+def registered_repo(cfg, source):
+    """Match a unique registry row before using any routing information."""
+    name = source["repo"]
+    local = [r for r in cfg["repos"] if r["name"] == name]
+    remote = [r for r in cfg.get("remote_repos", []) if r["name"] == name]
+    if not isinstance(name, str) or not name.strip() or len(local) + len(remote) != 1:
+        raise ValueError("Unregistered personal source or ambiguous project name")
+    if local:
+        if "host" in local[0] or any(k in source for k in REMOTE_FIELDS):
+            raise ValueError("Unregistered personal source with remote metadata")
+        return local[0]
+    repo = remote[0]
+    if any(source.get(k) != v for k, v in _remote_endpoint(repo).items()):
+        raise ValueError("Remote reader differs from registry")
+    if source["kind"] == "user_message":
+        roots = repo["dialog_roots"]
+        if (not roots
+                or not isinstance(source.get("session_roots"), list)
+                or sorted(source["session_roots"]) != sorted(roots)
+                or not _session_path(source["path"], roots)
+                or not _belongs(source["cwd"], repo, remote=True)):
+            raise ValueError("Unregistered session or project")
+    return repo
+
+
+def _pointer(source):
+    """Do not forward excerpts, neighboring turns, transport details or unrelated fields."""
+    if source["kind"] == "document":
+        pointer = {k: source[k] for k in ("kind", "path", "source_id", "sha256")}
+        if section := source.get("section"):
+            pointer["section"] = {k: section[k] for k in ("index", "count", "start", "end", "sha256")}
+        return pointer
+    keys = ("kind", "path", "source_id", "sha256", "episode_id", "provider", "line",
+            "cwd", "turn_id", "session_roots", "evidence_scope")
+    return {k: source[k] for k in keys if k in source}
+
+
+def remote_message_text(source, registry):
+    """Verify a completed turn with a fresh bounded read, never a stored excerpt."""
+    repo = registered_repo(registry, source)
+    if ("host" not in repo or source["kind"] != "user_message" or source.get("single_reply")
+            or source.get("section") is not None or source["completion"] != "complete"
+            or source["origin"] != "human_or_unverified"
+            or source["provider"] not in ("codex", "claude_code")
+            or not re.fullmatch(r"dialog-(?:claude-)?[0-9a-f]{24}", source["source_id"])
+            or not re.fullmatch(r"[0-9a-f]{64}", source["sha256"])
+            or not isinstance(source["episode_id"], str) or not source["episode_id"].strip()
+            or type(source["line"]) is not int or source["line"] < 1
+            or ("turn_id" in source and not isinstance(source["turn_id"], str))):
+        raise ValueError("Invalid remote evidence pointer")
+    scope = {k: repo[k] for k in ("root", "cwd_aliases", "exact_cwd") if k in repo}
+    pointer = dict(_pointer(source), **_remote_endpoint(repo), evidence_scope=scope,
+                   session_roots=repo["dialog_roots"])
+    result = read_context(pointer, SECTION_LIMIT)
+    if (result["turn_protocol"] != 2 or result["completion"] != "complete"
+            or result["evidence_sha256"] != source["sha256"]
+            or result["episode_id"] != source["episode_id"] or result["source_id"] != source["source_id"]
+            or result["provider"] != source["provider"]
+            or not _session_path(result["resolved_path"], repo["dialog_roots"])
+            or not _belongs(result["launch_cwd"], repo, remote=True)):
+        raise ValueError("Remote evidence identity or scope changed")
+    target, = result["messages"]
+    if (target["role"] != "user" or target["is_evidence"] is not True
+            or target.get("origin", "human_or_unverified") != "human_or_unverified"
+            or any(target.get(k) != source.get(k) for k in
+                   ("completion", "cwd", "turn_id", "source_id", "sha256", "line"))
+            or not isinstance(target["text"], str) or not 0 < len(target["text"]) <= SECTION_LIMIT):
+        raise ValueError("Remote user turn changed or not eligible")
+    return target["text"]
+
+
 def full_source(source):
     if source.get("host"):
+        if source["kind"] != "document":
+            raise ValueError("Use the registered bounded reader for remote messages")
         command = [source["remote_python"], source["remote_script"],
-                   "read-source", "--source-json", json.dumps(
-                       {k: v for k, v in source.items() if k != "section"})]
+                   "read-source", "--source-json", json.dumps(_pointer(source))]
         result = subprocess.run(
             ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", source["host"],
              shlex.join(command)], capture_output=True, text=True, timeout=60,
         )
         if result.returncode:
             raise ValueError("Remote source unavailable: " + source["path"])
-        return json.loads(result.stdout)["text"]
+        text = json.loads(result.stdout)["text"]
+        if not isinstance(text, str) or len(text) > SECTION_LIMIT:
+            raise ValueError("Remote reader returned an unbounded document")
+        return text
     path = Path(source["path"])
     if source["kind"] == "document":
         data = path.read_bytes()
@@ -420,7 +534,7 @@ def read_context(source, max_chars=6000, *, include_unfinished=False):
     if source["kind"] != "user_message":
         raise ValueError("read-context requires a user_message source; read documents directly")
     if source.get("host"):
-        remote_source = {k: v for k, v in source.items() if k != "host"}
+        remote_source = _pointer(source)
         command = [source["remote_python"], source["remote_script"], "read-context",
                    "--source-json", json.dumps(remote_source), "--max-chars", str(max_chars)]
         result = subprocess.run(
@@ -431,7 +545,8 @@ def read_context(source, max_chars=6000, *, include_unfinished=False):
             raise ValueError("Remote context unavailable: " + source["path"])
         return json.loads(result.stdout)
     path, target, rows = _dialogue(source, context=True, include_unfinished=include_unfinished)
-    items = [m for m in rows if m["text"] and (not source.get("single_reply") or m is target)]
+    target_only = source.get("single_reply") or source.get("evidence_scope")
+    items = [m for m in rows if m["text"] and (not target_only or m is target)]
     middle = items.index(target)
     messages = items[max(0, middle-2):middle+3]
     for message in messages:
@@ -443,7 +558,9 @@ def read_context(source, max_chars=6000, *, include_unfinished=False):
         budget = per_message + (remaining if message is target else 0)
         message["text_truncated"] = len(message["text"]) > budget
         message["text"] = message["text"][:budget]
-    return {"source_id": source["source_id"], "episode_id": source["episode_id"],
+    return {"turn_protocol": 2, "provider": source.get("provider", "codex"),
+            "launch_cwd": target["launch_cwd"],
+            "source_id": source["source_id"], "episode_id": source["episode_id"],
             "resolved_path": str(path), "evidence_sha256": source["sha256"],
             "completion": target["completion"],
             "messages": messages, "max_chars": max_chars,
@@ -460,10 +577,27 @@ def review_text(source, state=None):
     if CREDENTIAL.search(text):
         raise ValueError("Possible credentials in note")
     section = source.get("section")
+    if source.get("host"):
+        # The remote read-source already verified the full file and sliced it once.
+        if section:
+            if state is not None:
+                progress = state.get("section_progress", {}).get(source["source_id"], {})
+                if section["index"] != 1 + len(progress.get("hashes", [])):
+                    raise ValueError("Expected the next unreviewed section of this document")
+            if (len(text) != section["end"] - section["start"]
+                    or hashlib.sha256(text.encode()).hexdigest() != section["sha256"]):
+                raise ValueError("Remote section changed")
+        return text
     if state is not None:
         progress = state.get("section_progress", {}).get(source["source_id"], {})
         if section != _section(text, progress.get("hashes", [])):
             raise ValueError("Expected the next unreviewed section of this document")
+    elif section:
+        # read-source may be running on the remote reader without a local ledger.
+        parts = sections(text, SECTION_LIMIT)
+        if (not 1 <= section["index"] <= len(parts) or section["count"] != len(parts)
+                or any(section[k] != parts[section["index"] - 1][k] for k in ("start", "end", "sha256"))):
+            raise ValueError("Section changed")
     if section:
         text = text[section["start"]:section["end"]]
         if hashlib.sha256(text.encode()).hexdigest() != section["sha256"]:
@@ -480,27 +614,27 @@ def _pin(packet):
 def _check_scope(w, packet, proposal):
     cfg = read(w / "config/repos.json")
     if not cfg and not packet.get("registry_digest"):
+        if any(any(k in s for k in REMOTE_FIELDS) for s in packet["sources"]):
+            raise ValueError("Remote sources require a registered reader")
         return  # Legacy standalone packets lack a registry digest.
     if not cfg or packet.get("registry_digest", digest(cfg)) != digest(cfg):
         raise ValueError("Registry changed since collection")
     if not packet["run_id"].endswith("-" + _pin(packet)):
         raise ValueError("Collection packet changed or predates this reader. Recollect for review.")
-    repos = {r["name"]: r for r in cfg["repos"] + cfg.get("remote_repos", [])}
     paths = {}
     deferred = {r["source_id"] for r in proposal["reviews"] if r["disposition"] == "deferred"}
     for s in packet["sources"]:
         path, name = Path(s["path"]), s["repo"]
-        repo = repos.get(name)
         if (s.get("single_reply") and name == w.name and s["kind"] == "user_message"
+                and not any(k in s for k in REMOTE_FIELDS)
                 and len(packet["sources"]) == 1 and not packet["scans"] and s.get("cwd") == str(w)):
             repo = {"name": name, "root": str(w)}
-        if not repo or s.get("host") != repo.get("host"):
-            raise ValueError("Unregistered personal source")
-        if s.get("host") and (s["remote_python"], s["remote_script"]) != (
-                repo["python"], repo["decision_script"]):
-            raise ValueError("Remote reader differs from registry")
+        else:
+            repo = registered_repo(cfg, s)
         if s["kind"] == "user_message":
-            roots = repo.get("dialog_roots", []) if s.get("host") else cfg.get("dialog_roots", [])
+            if s.get("host"):
+                continue  # Remote roots and cwd were checked against the remote row.
+            roots = cfg.get("dialog_roots", [])
             if (not roots or sorted(s["session_roots"]) != sorted(roots)
                     or not any(path.is_relative_to(r) for r in roots) or not _belongs(s["cwd"], repo)):
                 raise ValueError("Unregistered session or project")
@@ -552,9 +686,12 @@ def _record_reviews(state, packet, proposal, sources):
             del state["section_progress"][sid]
         state["reviews"][sid] = row
     for scan in packet["scans"]:
-        state.setdefault("scan_attempts", {})[scan["path"]] = when
+        path = scan["path"]
+        if scan.get("host"):
+            path = scan["host"] + ":" + path
+        state.setdefault("scan_attempts", {})[path] = when
         if not scan.get("incomplete") and all(sid in state["reviews"] for sid in scan["source_ids"]):
-            state["scans"][scan["path"]] = scan["signature"]
+            state["scans"][path] = scan["signature"]
     state["runs"].append({"run_id": run, "at": now(), "coverage": packet["coverage"],
                           "attempted": len(sources), "deferred": deferred, "partial_documents": partial,
                           "completed_sources": len(sources) - deferred - partial,
@@ -562,7 +699,21 @@ def _record_reviews(state, packet, proposal, sources):
                           "remaining_discovered_sources": packet["remaining_discovered_sources"] + deferred + partial})
 
 
-def validate_events(packet, proposal, state=None):
+def _ledger_text(source, registry):
+    """Never reconnect to an endpoint just because an old ledger named it."""
+    if not any(k in source for k in REMOTE_FIELDS):
+        if registry and source.get("kind") == "user_message" and not source.get("single_reply"):
+            repo = registered_repo(registry, source)
+            if repo.get("exact_cwd"):
+                source = dict(source, evidence_scope=repo)
+        return full_source(source)
+    try:
+        return remote_message_text(source, registry)
+    except (KeyError, TypeError, AttributeError, RuntimeError) as exc:
+        raise ValueError("Unverified remote evidence") from exc
+
+
+def validate_events(packet, proposal, state=None, *, registry=None):
     if packet.get("schema_version") != SCHEMA or proposal.get("schema_version") != SCHEMA:
         raise ValueError("Unsupported decision schema")
     sources = {s["source_id"]: s for s in packet["sources"]}
@@ -576,7 +727,8 @@ def validate_events(packet, proposal, state=None):
     if len(reviews) != len(sources) or {r["source_id"] for r in reviews} != set(sources):
         raise ValueError("Review each packet source exactly once")
     deferred = {r["source_id"] for r in reviews if r.get("disposition") == "deferred"}
-    texts = {key: review_text(s, state) for key, s in sources.items() if key not in deferred}
+    texts = {key: (_ledger_text(s, registry) if s["kind"] == "user_message"
+                   else review_text(s, state)) for key, s in sources.items() if key not in deferred}
     events = proposal.get("events", [])
     if len({e["id"] for e in events}) != len(events):
         raise ValueError("Duplicate event ID")
@@ -632,7 +784,7 @@ def validate_events(packet, proposal, state=None):
     return sources
 
 
-def validate_principles(state, principles):
+def validate_principles(state, principles, *, registry=None):
     events = {event["id"]: event for event in state["events"]}
     if len({p["id"] for p in principles}) != len(principles):
         raise ValueError("Duplicate principle ID")
@@ -666,7 +818,8 @@ def validate_principles(state, principles):
                 raise ValueError("Axiom needs task retrieval tags")
             for event in [events[key] for key in dict.fromkeys(refs + counters)]:
                 for item in event["evidence"]:
-                    if item["quote"] not in full_source(item["source"]):
+                    if ((item["source"].get("host") and event["attribution"] != "direct_user")
+                            or item["quote"] not in _ledger_text(item["source"], registry)):
                         raise ValueError("Axiom evidence is no longer recoverable")
 
 
@@ -800,18 +953,29 @@ def _pending(records, report, state):
     return group
 
 
-def _remote_state(repo, state):
+def _remote_state(repo, state, config):
     """Only send the remote reader its own paths and progress, never local session paths."""
     allowed = {k for k, v in state["reviews"].items() if v.get("repo") == repo["name"]}
     allowed.update(i["source_id"] for e in state["events"] for i in e["evidence"]
-                   if i["source"].get("repo") == repo["name"])
+                   if i["source"].get("repo") == repo["name"] and i["source"].get("host") == repo["host"])
     result = {"reviews": dict.fromkeys(allowed),
               "section_progress": {k: {"hashes": v["hashes"]}
                                    for k, v in state.get("section_progress", {}).items()
                                    if v["repo"] == repo["name"]}}
+    # Older cursors had no host. Only reuse those paths when their owner is unambiguous.
+    other = list(config.get("dialog_roots", []))
+    for row in config.get("remote_repos", []):
+        if row.get("host") != repo["host"]:
+            other.extend(row.get("dialog_roots", []))
+    prefix = repo["host"] + ":"
     for key in ("scans", "scan_attempts"):
-        result[key] = {p: v for p, v in state.get(key, {}).items()
-                       if any(Path(p).is_relative_to(r) for r in repo.get("dialog_roots", []))}
+        result[key] = {}
+        for stored, value in state.get(key, {}).items():
+            path = stored.removeprefix(prefix)
+            if (_session_path(path, repo.get("dialog_roots", []))
+                    and (stored != path or not _session_path(path, other))):
+                if stored != path or path not in result[key]:
+                    result[key][path] = value
     return result
 
 
@@ -823,20 +987,30 @@ def collect(args):
         raise ValueError("Missing memory workspace or empty registry")
     if args.max_sources < 1 or args.session_limit < 0:
         raise ValueError("Invalid intake limits")
+    requested = getattr(args, "source_id", None) or []
+    if len(requested) > args.max_sources:
+        raise ValueError("Requested source IDs exceed --max-sources")
+    wanted = set(requested)
+    if len(wanted) != len(requested) or any(not sid.strip() for sid in requested):
+        raise ValueError("Use distinct, nonempty --source-id values")
     groups, scans, coverage = [], [], []
     catalog = None
-    for repo in config["repos"] + config.get("remote_repos", []):
+    repos = config["repos"] + config.get("remote_repos", [])
+    if len({r["name"] for r in repos}) != len(repos):
+        raise ValueError("Ambiguous project name in registry")
+    for repo in repos:
         if args.repo and repo["name"] not in args.repo:
             continue
         try:
-            if repo.get("host"):
+            if repo in config.get("remote_repos", []):
+                endpoint = _remote_endpoint(repo)
                 command = [repo["python"], repo["decision_script"], "remote-export",
                            "--repo-json", json.dumps(repo), "--session-limit", str(args.session_limit),
                            "--state-stdin"]
                 result = subprocess.run(
                     ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", repo["host"],
                      shlex.join(command)], text=True, capture_output=True, timeout=60,
-                    input=json.dumps(_remote_state(repo, state)),
+                    input=json.dumps(_remote_state(repo, state, config)),
                 )
                 if result.returncode:
                     raise ValueError("SSH export failed: " + result.stderr[-300:])
@@ -846,26 +1020,49 @@ def collect(args):
                     report.update(status="partial", reason="Legacy exporter cannot verify turn completion")
                     records = [s for s in records if s["kind"] == "document"]
                     remote_scans = []
+                if (report["repo"] != repo["name"] or any(
+                        not _session_path(scan["path"], repo.get("dialog_roots", []))
+                        for scan in remote_scans)):
+                    raise ValueError("Remote inventory outside registered project")
                 for s in records:
-                    s.update(host=repo["host"], remote_python=repo["python"],
-                             remote_script=repo["decision_script"])
+                    if s["repo"] != repo["name"] or any(k in s for k in REMOTE_FIELDS):
+                        raise ValueError("Remote source origin differs from the requested project")
+                    s.update(endpoint)
+                    registered_repo(config, s)
                 records = [s for s in records if s["source_id"] not in state["reviews"]]
-                scans.extend(remote_scans)
+                new_scans = [dict(scan, host=repo["host"]) for scan in remote_scans]
             else:
+                if "host" in repo:
+                    raise ValueError("Register remote readers under remote_repos")
                 if catalog is None:
                     catalog = _catalog(config.get("dialog_roots", [])) if args.session_limit else ([], [])
                 records, new_scans, report = inventory_repo(
                     repo, config.get("dialog_roots", []), state, args.session_limit, catalog=catalog)
                 if not args.session_limit:
                     report.update(status="partial", reason="Dialogue discovery not requested")
-                scans.extend(new_scans)
             groups.append(_pending(records, report, state))
+            scans.extend(new_scans)
             coverage.append(report)
         except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError) as exc:
             coverage.append({"repo": repo["name"], "status": "unavailable", "reason": str(exc)})
-    selected = []
+    # Select only after normal inventory, eligibility and deferral checks. Keep every
+    # scan's original ID list so a partial review cannot consume the whole session.
+    eligible = {s["source_id"] for group in groups for s in group}
+    matches = {}
+    if wanted:
+        for group in groups:
+            for source in group:
+                sid = source["source_id"]
+                if sid in wanted:
+                    if sid in matches:
+                        raise ValueError("Ambiguous source ID. Narrow the project scope with --repo")
+                    matches[sid] = source
+        if wanted - matches.keys():
+            raise ValueError("Requested source IDs not eligible in this scan: " +
+                             ", ".join(sorted(wanted - matches.keys())))
+    selected = [matches[sid] for sid in requested]
     seen = set()
-    while any(groups) and len(selected) < args.max_sources:
+    while not wanted and any(groups) and len(selected) < args.max_sources:
         for group in groups:
             if group and len(selected) < args.max_sources:
                 source = group.pop(0)
@@ -877,7 +1074,7 @@ def collect(args):
         report["selected"] = sum(s["repo"] == report["repo"] for s in selected)
     packet = {"schema_version": SCHEMA, "registry_digest": digest(config), "run_id": now().replace(":", "-") + "-" + uuid.uuid4().hex[:6],
               "state_digest": digest(state), "sources": selected, "scans": scans,
-              "coverage": coverage, "remaining_discovered_sources": sum(map(len, groups)) + waiting,
+              "coverage": coverage, "remaining_discovered_sources": len(eligible) - len(selected) + waiting,
               "deferred_waiting": waiting, "selected_count": len(selected),
               "created_at": now()}
     packet["run_id"] += "-" + _pin(packet)
@@ -936,13 +1133,14 @@ def apply(args):
     proposal = read(args.proposal)
     with workspace_lock(w):
         state = ledger(w)
+        registry = read(w / "config/repos.json")
         approval = None
         if args.packet:
             packet = read(args.packet)
             if packet["state_digest"] != digest(state) or proposal.get("run_id") != packet["run_id"]:
                 raise ValueError("Stale ledger snapshot or wrong run ID")
             _check_scope(w, packet, proposal)
-            sources = validate_events(packet, proposal, state)
+            sources = validate_events(packet, proposal, state, registry=registry)
             existing = {e["id"] for e in state["events"]}
             validate_event_relations(state["events"] + proposal.get("events", []))
             retain_principle_history(state, [], packet["run_id"], now())
@@ -961,7 +1159,7 @@ def apply(args):
             import principle_changes as changes
             from weekly_review import prepare, verify_new_support
             principles = proposal.get("principles", [])
-            validate_principles(state, principles)
+            validate_principles(state, principles, registry=registry)
             validate_event_relations(state["events"])
             verify_new_support(w, state, principles)
             approval = changes.authorize(w, state, proposal)
@@ -976,7 +1174,7 @@ def apply(args):
             merged.update({p["id"]: p for p in updates})
             state["principles"] = list(merged.values())
             state["runs"].append(run)
-        refresh_axiom_health(state, full_source, now())
+        refresh_axiom_health(state, lambda source: _ledger_text(source, registry), now())
         if not args.validate_only:
             atomic_write_json(w / LEDGER, state)  # sole authoritative transaction
             if approval:
@@ -992,6 +1190,7 @@ def main():
     p.add_argument("--workspace", type=Path, required=True)
     p.add_argument("--output", type=Path, required=True)
     p.add_argument("--repo", action="append")
+    p.add_argument("--source-id", action="append", help="Select an exact eligible ID in this scan (repeatable)")
     p.add_argument("--max-sources", type=int, default=24)
     p.add_argument("--session-limit", type=int, default=4)
     p = sub.add_parser("apply")
@@ -1058,7 +1257,10 @@ def main():
             print(json.dumps(read_context(source, args.max_chars)))
         else:
             source.pop("host", None)
-            print(json.dumps({"text": review_text(source)}))
+            text = review_text(source)
+            if source["kind"] == "document" and len(text) > SECTION_LIMIT:
+                raise ValueError("Use the assigned section for a long document")
+            print(json.dumps({"text": text}))
 
 
 if __name__ == "__main__":

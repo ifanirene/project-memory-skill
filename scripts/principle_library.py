@@ -352,8 +352,9 @@ def registry_text(config):
     lines += ["## Dialogue roots", ""]
     for p in config.get("dialog_roots", []):
         lines.append(f"- `{p}`")
-    for r in config.get("remote_repos", []):
-        lines.extend(f"- `{r['host']}:{p}`" for p in r.get("dialog_roots", []))
+    remote_roots = ((r["host"], p) for r in config.get("remote_repos", [])
+                    for p in r.get("dialog_roots", []))
+    lines.extend(f"- `{host}:{path}`" for host, path in dict.fromkeys(remote_roots))
     lines += ["", "Only completed human turns in registered projects qualify. Active and archived Codex",
               "and local Claude Code histories share the same review rules. A direct monthly answer",
               "may enter through one explicit pointer. Hub reports, tools and agent prompts stay out.",

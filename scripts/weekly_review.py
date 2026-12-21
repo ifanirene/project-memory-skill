@@ -7,7 +7,8 @@ import re
 import subprocess
 
 import memoryctl as ctl
-from decision_memory import digest, full_source, clean_context
+from decision_memory import (_belongs, clean_context, digest, full_source,
+                             registered_repo, remote_message_text)
 
 
 def versions(state):
@@ -68,29 +69,34 @@ def due(w, state):
 def source_ok(w, event, registry):
     """Read only a registered, live source. An old quote cannot authorize action."""
     from document_history import evidence
-    if event["attribution"] not in ("direct_user", "attributed_user"):
-        return False
-    roots = [Path(p).resolve() for p in registry.get("dialog_roots", [])]
-    projects = {r["name"]: Path(r["root"]) for r in registry["repos"]}
     try:
+        if event["attribution"] not in ("direct_user", "attributed_user"):
+            return False
         for item in event["evidence"]:
-            s = item["source"]
-            if s.get("host") or s["repo"] not in projects:
+            s, quote = item["source"], item["quote"]
+            if (not isinstance(quote, str) or not quote.strip() or len(quote) > 600
+                    or item["source_id"] != s["source_id"]):
                 return False
+            if s.get("host"):
+                if event["attribution"] != "direct_user" or quote not in remote_message_text(s, registry):
+                    return False
+                continue
+            repo = registered_repo(registry, s)
             if s["kind"] == "document":
-                if evidence(w, s, item["quote"]) != "current":
+                if evidence(w, s, quote) != "current":
                     return False
             elif s["kind"] == "user_message":
+                roots = [Path(p).resolve() for p in registry.get("dialog_roots", [])]
                 if (s.get("origin") == "automation" or not any(
                         Path(s["path"]).resolve().is_relative_to(p) for p in roots)
-                        or not Path(s.get("cwd") or "").is_relative_to(projects[s["repo"]])):
+                        or not _belongs(s.get("cwd"), repo)):
                     return False
-                if item["quote"] not in full_source({**s, "session_roots": [str(r) for r in roots]}):
+                if quote not in full_source(dict(s, session_roots=list(map(str, roots)), evidence_scope=repo)):
                     return False
             else:
                 return False
         return bool(event["evidence"])
-    except (KeyError, OSError, ValueError, subprocess.SubprocessError):
+    except (KeyError, TypeError, AttributeError, OSError, ValueError, RuntimeError, subprocess.SubprocessError):
         return False
 
 
@@ -110,7 +116,8 @@ def verify_new_support(w, state, principles):
             raise ValueError("A new interpretation needs verified current human evidence")
         if p["status"] in ("reflection", "axiom"):
             from decision_memory import validate_principles
-            validate_principles(state, [dict(p, support_event_ids=[e["id"] for e in usable])])
+            validate_principles(state, [dict(p, support_event_ids=[e["id"] for e in usable])],
+                                registry=registry)
 
 
 def case_sources_ok(w, case, events, registry):

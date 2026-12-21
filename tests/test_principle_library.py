@@ -205,6 +205,18 @@ def test_setup_preserves_registry_and_rejects_replacement(tmp_path):
     assert (w / 'config/repos.json').read_bytes() == before
 
 
+def test_registry_lists_each_remote_dialog_root_once_per_host():
+    config = dict(repos=[], dialog_roots=['/sessions'], remote_repos=[
+        dict(name='parent', host='one', root='/project', dialog_roots=['/sessions', '/archive']),
+        dict(name='child', host='one', root='/project/child', dialog_roots=['/sessions']),
+        dict(name='other', host='two', root='/other', dialog_roots=['/sessions']),
+    ])
+    view = pl.registry_text(config)
+    assert [line for line in view.splitlines() if line.startswith('- `')] == [
+        '- `/sessions`', '- `one:/sessions`', '- `one:/archive`', '- `two:/sessions`']
+    assert '| parent |' in view and '| child |' in view
+
+
 def test_setup_maintenance_prompts_follow_registry_without_enabling_jobs(tmp_path):
     w, _ = fresh_workspace(tmp_path)
     config = w / 'config/repos.json'

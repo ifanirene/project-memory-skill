@@ -8,6 +8,12 @@ Run [the daily observer](personal_memory_workflows.md#daily-observer). Collect b
 
 The controller distinguishes incomplete scans, missing access, pending review and consumed sources. Attempts do not consume anything. A remote failure is partial coverage. Keep remote export read-only. Older exporters cannot establish current turn eligibility. Never send unrelated project content to a remote.
 
+For a parent with separately registered children, set `"exact_cwd": true` on its repository row. Only the root and its `cwd_aliases` qualify as session launch and message directories. Omit the flag to include descendants.
+
+For a targeted historical review, repeat `--source-id ID` on `collect`. Each distinct ID must be eligible in the ordinary scan and fit within `--max-sources`. Narrow ambiguous matches with `--repo`. Missing or deferred IDs produce no packet. Unselected turns remain pending, and the normal review and packet checks still apply.
+
+Register remote projects by unique name under `remote_repos` with a `host`, absolute `root`, `dialog_roots`, `python` and `decision_script`. Use the same updated reader on both ends. Weekly review accepts only direct user messages from a remote. It checks the live v2 reader’s project, session, completed turn, row hash and exact quote within the bounded message. An unavailable reader, incomplete response or remote document alone cannot support a personal interpretation.
+
 Use `decision_memory.py read-context --source-json '<source object>' --max-chars 6000` for two adjacent messages on either side. Allow up to 24000 characters when needed. Inspect truncation and attribution. Preserve compact identity receipts only. Use `read-source --source-json '<source object>'` to read the complete assigned section of a long document. Check adjacent sections or the relevant alternative before interpreting it. Changed evidence must be reviewed again. For historical notes, use `document_history.py evidence --workspace ROOT --source-id ID` to distinguish a verified original from an excerpt surviving a change. A missing original does not erase a retained quote.
 
 ## L1 proposal contract

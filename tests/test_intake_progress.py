@@ -76,6 +76,82 @@ def compress(data):
     return zstandard.ZstdCompressor().compress(data)
 
 
+def test_exact_cwd_inventory_and_validation(tmp_path):
+    w, repo, (active, _), cfg = fixture(tmp_path)
+    alias = tmp_path / "alias"
+    parent = cfg["repos"][0]
+    parent["cwd_aliases"] = [str(alias)]
+    for n, cwd in enumerate((repo, alias, repo / "child", alias / "child")):
+        save(active / f"{n}.jsonl", [meta(cwd), *turn(str(n), f"Choice {n}")])
+    dm.atomic_write_json(w / "config/repos.json", cfg)
+    assert len(packet(w)["sources"]) == 4
+    parent["exact_cwd"] = True
+    dm.atomic_write_json(w / "config/repos.json", cfg)
+    pkt = packet(w)
+    assert pkt["coverage"][0]["root_sessions_discovered"] == 2
+    assert {s["cwd"] for s in pkt["sources"]} == {str(repo), str(alias)}
+    dm._check_scope(w, pkt, {"reviews": []})
+    pkt["sources"][0]["cwd"] = str(repo / "child")
+    pkt["run_id"] = "test-" + dm._pin(pkt)
+    with pytest.raises(ValueError, match="Unregistered session"):
+        dm._check_scope(w, pkt, {"reviews": []})
+    with pytest.raises(ValueError, match="boolean"):
+        dm._belongs(str(repo), dict(parent, exact_cwd="false"))
+
+
+def test_select_exact_ids_preserves_inventory_and_review_boundary(tmp_path, monkeypatch):
+    w, repo, (active, _), _ = fixture(tmp_path)
+    session = save(active / "s.jsonl", [meta(repo), *turn("a", "First decision"),
+                   *turn("b", "Routine note"), *turn("c", "Last decision")])
+    ids = [s["source_id"] for s in dm.session_records(session, "project")]
+    output = w / "runs/selected.json"
+    monkeypatch.setattr(sys, "argv", ["reader", "collect", "--workspace", str(w),
+        "--output", str(output), "--source-id", ids[2], "--source-id", ids[0], "--max-sources", "2"])
+    dm.main()
+    pkt = dm.read(output)
+    assert [s["source_id"] for s in pkt["sources"]] == [ids[2], ids[0]]
+    assert "Routine note" not in output.read_text()
+    assert pkt["scans"][0]["source_ids"] == ids
+    assert pkt["coverage"][0]["eligible"] == 3 and pkt["coverage"][0]["selected"] == 2
+    assert pkt["remaining_discovered_sources"] == 1
+    state = apply(w, pkt)
+    assert not state["scans"] and set(state["reviews"]) == {ids[0], ids[2]}
+    assert [s["source_id"] for s in packet(w)["sources"]] == [ids[1]]
+
+
+def test_exact_cwd_rechecks_launch_when_message_cwd_is_unchanged(tmp_path):
+    w, repo, (active, _), cfg = fixture(tmp_path)
+    cfg["repos"][0]["exact_cwd"] = True
+    dm.atomic_write_json(w / "config/repos.json", cfg)
+    rows = [meta(repo), *turn("one", "Decision")]
+    rows[-2]["cwd"] = str(repo)
+    path = save(active / "s.jsonl", rows)
+    pkt = packet(w)
+    save(path, [meta(repo / "child"), *rows[1:]])
+    with pytest.raises(ValueError, match="outside registered project"):
+        apply(w, pkt)
+    assert not dm.ledger(w)["reviews"]
+
+
+def test_select_ids_requires_exact_eligible_matches_within_limits(tmp_path):
+    w, repo, (active, _), _ = fixture(tmp_path)
+    save(active / "s.jsonl", [meta(repo), *turn("one", "Deferred")])
+    pkt = packet(w)
+    sid = pkt["sources"][0]["source_id"]
+    out = w / "runs/never.json"
+    args = Namespace(workspace=w, repo=None, session_limit=4, max_sources=2, output=out)
+    for selection in ([sid[:-1]], [sid, "missing"], [sid, sid], [sid, "extra", "another"]):
+        args.source_id = selection
+        with pytest.raises(ValueError, match="source"):
+            dm.collect(args)
+        assert not out.exists()
+    prior = apply(w, pkt, "deferred")
+    args.source_id = [sid]
+    with pytest.raises(ValueError, match="not eligible"):
+        dm.collect(args)
+    assert not out.exists() and dm.ledger(w) == prior
+
+
 def test_completed_turn_must_match_own_stop_and_role(tmp_path):
     w, repo, (active, _), _ = fixture(tmp_path)
     path = active / "s.jsonl"
@@ -306,7 +382,7 @@ def test_invalid_session_cwd_and_missing_workspace(tmp_path):
 def test_remote_unknown_turn_status_is_partial_and_does_not_send_local_paths(tmp_path, monkeypatch):
     w, repo, _, cfg = fixture(tmp_path)
     (repo / "NOTES.md").write_text("Available local note")
-    cfg.update(remote_repos=[dict(name="distant", root="/distant", python="python", decision_script="helper",
+    cfg.update(remote_repos=[dict(name="distant", root="/distant", python="/bin/python", decision_script="/helper",
                                    dialog_roots=["/remote-sessions"], host="fixture")])
     dm.atomic_write_json(w / "config/repos.json", cfg)
     state = dm.ledger(w)
