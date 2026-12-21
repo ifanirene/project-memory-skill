@@ -24,6 +24,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Iterable
 
+from credential_checks import CREDENTIAL, contains_credential
 from repo_scope import owned_path, safe_files
 from sections import sections
 
@@ -392,6 +393,8 @@ def file_record(repo_name: str, root: Path, path: Path, max_chars: int,
         raise MemoryCtlError(f"Unsafe or missing source: {path}")
     data = path.read_bytes()
     decoded = data.decode("utf-8", errors="replace")
+    if CREDENTIAL.search(decoded):
+        raise MemoryCtlError("Possible credentials in project document")
     sha = sha256_bytes(data)
     relative = path.relative_to(root).as_posix()
     key = f"{repo_name}:{relative}"
@@ -836,6 +839,8 @@ def validate_proposal(
     workspace: Path, packet: dict[str, Any], proposal: dict[str, Any],
     repo_name: str | None = None,
 ) -> None:
+    if contains_credential(proposal):
+        raise MemoryCtlError("Possible credentials in proposal")
     if packet.get("schema_version") != SCHEMA_VERSION:
         raise MemoryCtlError("Unsupported packet schema version")
     if proposal.get("schema_version") != SCHEMA_VERSION:

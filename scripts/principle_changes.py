@@ -5,6 +5,7 @@ import hashlib
 import re
 from pathlib import Path
 import memoryctl as ctl
+from credential_checks import contains_credential
 
 EDITIONS = "state/principle_editions.json"
 SEAL = "<!-- Published editions checked by principle_library.py -->"
@@ -53,6 +54,8 @@ def describe(workspace, state, proposal):
     """The approval binds the exact before/after pair, including affected evidence."""
     import principle_library as pl
 
+    if contains_credential(proposal):
+        raise ValueError("Possible credentials in proposal")
     old = {p["id"]: p for p in state["principles"]}
     new = {p["id"]: p for p in proposal.get("principles", [])}
     changed = {k: {"before": old[k], "after": v} for k, v in new.items()

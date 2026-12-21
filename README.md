@@ -44,10 +44,10 @@ You approve exact changes to existing principles and their interpretation. The f
 
 ## Try it on one project
 
-Install [Project Memory v0.3.0](https://github.com/ifanirene/project-memory-skill/releases/tag/v0.3.0) with Git and Python 3.10+ on macOS or Linux.
+Install [Project Memory v0.4.0](https://github.com/ifanirene/project-memory-skill/releases/tag/v0.4.0) with Git and Python 3.10+ on macOS or Linux.
 
 ```sh
-git clone --depth 1 --branch v0.3.0 https://github.com/ifanirene/project-memory-skill.git
+git clone --depth 1 --branch v0.4.0 https://github.com/ifanirene/project-memory-skill.git
 python3 project-memory-skill/scripts/install.py
 ```
 

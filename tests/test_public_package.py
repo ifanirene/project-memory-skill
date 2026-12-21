@@ -1,10 +1,26 @@
 """A deleted private file must still be detected in reachable history."""
+import hashlib
 from pathlib import Path
 import subprocess
 import sys
 
 
 SCRIPT = Path(__file__).resolve().parents[1] / "scripts/check_public_package.py"
+
+
+def test_token_assignment_detected_without_disclosing_the_value(tmp_path):
+    subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
+    doc = tmp_path / "example.md"
+    doc.write_text("Use the token count to set the budget.")
+    subprocess.run(["git", "-C", str(tmp_path), "add", "example.md"], check=True)
+    command = [sys.executable, str(SCRIPT), "--repo", str(tmp_path)]
+    assert subprocess.run(command, capture_output=True).returncode == 0
+    value = hashlib.sha256(b"example fixture").hexdigest()[:28]
+    for label in ("Token:", "TOKEN =\n", "token is ", '"Token": "', "Token:\\n"):
+        doc.write_text(label + value)
+        result = subprocess.run(command, capture_output=True, text=True)
+        assert result.returncode == 1 and "token assignment: example.md" in result.stdout
+        assert value not in result.stdout + result.stderr
 
 
 def test_current_files_and_historical_exposure(tmp_path):

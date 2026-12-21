@@ -2,7 +2,7 @@
 name: project-memory
 description: Maintain project records and reuse personal judgment across projects. Organize notes, lessons and analysis provenance. Review decisions, distill working principles, retrieve relevant cases and run scheduled upkeep.
 metadata:
-  version: "0.3.0"
+  version: "0.4.0"
 ---
 
 # Project Memory

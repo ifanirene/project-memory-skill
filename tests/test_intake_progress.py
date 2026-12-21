@@ -336,6 +336,49 @@ def test_native_interruption_is_not_closed_by_another_decision(tmp_path):
     assert dm.full_source(pkt["sources"][0]) == "New choice"
 
 
+def test_codex_exec_sessions_are_counted_per_root_without_marking_coverage_partial(tmp_path):
+    w, repo, (active, archive), _ = fixture(tmp_path)
+    for i, root in enumerate((active, active, archive)):
+        header = meta(repo)
+        header["payload"].update(id=f"batch-{i}", source="exec")
+        save(root / f"{i}.jsonl", [header, *turn(str(i), "Generated task")])
+    header = meta(repo)
+    header["payload"]["source"] = "cli"
+    keep = save(active / "interactive.jsonl", [header, *turn("choice", "Keep the baseline")])
+    pkt = packet(w)
+    assert [s["excerpt"] for s in pkt["sources"]] == ["Keep the baseline"]
+    assert [scan["path"] for scan in pkt["scans"]] == [str(keep)]
+    report = pkt["coverage"][0]
+    assert report["status"] == "available" and not report["issues"]
+    assert report["root_sessions_discovered"] == 1
+    assert {r["root"]: r["exec_sessions_excluded"] for r in report["dialog_roots"]} == {
+        str(active): 2, str(archive): 1}
+
+
+def test_codex_exec_header_invalidates_prior_message_and_single_reply(tmp_path):
+    w, repo, (active, _), cfg = fixture(tmp_path)
+    rows = [meta(repo), *turn("choice", "Keep the baseline")]
+    rows[0]["payload"]["source"] = "cli"
+    path = save(active / "choice.jsonl", rows)
+    source = packet(w)["sources"][0]
+    args = (path, source["line"], "project", cfg["dialog_roots"], repo)
+    reply = dm.explicit_user_source(*args)
+    assert dm.full_source(source) == "Keep the baseline"
+    assert dm.read_context(reply)["completion"] == "complete"
+
+    # The evidence row and its completion marker are unchanged.
+    rows[0]["payload"]["source"] = "exec"
+    save(path, rows)
+    assert not dm.session_records(path, "project", single_reply=True)
+    with pytest.raises(ValueError):
+        dm.explicit_user_source(*args)
+    for pointer in (source, reply):
+        with pytest.raises(ValueError):
+            dm.full_source(pointer)
+        with pytest.raises(ValueError):
+            dm.read_context(pointer)
+
+
 def test_sdk_header_and_row_filters_preserve_desktop_humans(tmp_path):
     w, repo, (active, _), _ = fixture(tmp_path)
     def turn_pair(label, entry, origin):

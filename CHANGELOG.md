@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.4.0 — 2026-12-20
+
+- Limit a parent project to its own launch directories with `exact_cwd`. Select specific pending decisions with repeatable `collect --source-id` while preserving coverage of unreviewed turns.
+- Verify remote decisions against the original completed user turn. Keep remote scan progress separate by host and read long notes one section at a time. Upgrade the exporter and collector together.
+- Exclude Codex `exec` sessions from personal evidence, including context reads and explicit replies. Report exclusions separately from unreadable sessions.
+- Filter likely token assignments from messages and documents. Reject affected proposals and flag matches in the public package check without printing their values.
+
 ## 0.3.0 — 2026-12-20
 
 - Review completed decisions from current, archived and compressed histories. Resume long notes by section. Keep incomplete sources visible.

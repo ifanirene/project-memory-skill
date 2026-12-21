@@ -15,6 +15,7 @@ import sys
 from datetime import date
 from pathlib import Path
 
+from credential_checks import CREDENTIAL
 from memoryctl import atomic_write_text, atomic_write_json, workspace_lock
 import principle_changes as changes
 
@@ -52,6 +53,8 @@ def parse(path, text=None):
     text = path.read_text() if text is None else text
     if not text.startswith("---\n"):
         return None  # historical landing pages and README files are not entries
+    if CREDENTIAL.search(text):
+        raise ValueError("Possible credentials in principle document")
     parts = text.split("\n---\n", 1)
     if len(parts) != 2:
         raise ValueError(f"Unclosed metadata: {path.name}")

@@ -7,6 +7,7 @@ import re
 import subprocess
 
 import memoryctl as ctl
+from credential_checks import contains_credential
 from decision_memory import (_belongs, clean_context, digest, full_source,
                              registered_repo, remote_message_text)
 
@@ -154,6 +155,8 @@ def prepare(w, state, run, weekly, validate_only):
     """Pin a compact findings file before the single atomic ledger replacement."""
     from principle_library import safe_path
 
+    if contains_credential(weekly):
+        raise ValueError("Possible credentials in weekly proposal")
     run_id = run["run_id"]
     if not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_.-]{0,99}", run_id):
         raise ValueError("Unsafe run ID")

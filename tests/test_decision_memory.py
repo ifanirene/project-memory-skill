@@ -1,4 +1,5 @@
 """Behavior checks for attribution, tail coverage and promotion safety."""
+import hashlib
 import json
 from pathlib import Path
 import sys
@@ -41,6 +42,48 @@ def test_context_and_secrets_are_not_user_judgment():
     assert dm.clean_user("<environment_context>injected</environment_context>\nMy choice") == "My choice"
     assert not dm.clean_user("Add API key abcdefghijklmnopqrstuvwxyz123456 to config")
     assert dm.clean_user('<send_user_message_question_reply>[{"question":"Do X?", "answer":"No"}]</send_user_message_question_reply>') == "No"
+
+
+def test_document_checks_before_excerpt_and_section_selection(tmp_path):
+    import memoryctl as ctl
+    import principle_library as pl
+
+    note = tmp_path / "NOTES.md"
+    value = dm.digest(["synthetic", "document"])[:32]
+    note.write_text("---\n" + "Safe paragraph.\n" * 1700 + "ToKen:\n'" + value + "'")
+    source = dict(kind="document", path=str(note), sha256=hashlib.sha256(note.read_bytes()).hexdigest())
+    for read in (lambda: dm.document_record(note, "project", tmp_path),
+                 lambda: dm.full_source(source), lambda: pl.parse(note)):
+        with pytest.raises(ValueError, match="credentials") as caught:
+            read()
+        assert value not in str(caught.value)
+    with pytest.raises(ctl.MemoryCtlError, match="credentials"):
+        ctl.file_record("project", tmp_path, note, 300, {})
+    note.write_text("The token count is 120.")
+    assert dm.document_record(note, "project", tmp_path)["excerpt"] == note.read_text()
+
+
+@pytest.mark.parametrize("field", ["events", "reviews", "principles", "documents", "weekly"])
+def test_nested_credential_proposal_cannot_be_previewed_or_applied(tmp_path, field):
+    import memoryctl as ctl
+    import principle_changes as changes
+
+    value = dm.digest(["synthetic", field])[:32]
+    payload = {"token": value} if field == "documents" else {"reason": "token is\n" + value}
+    proposal = {"schema_version": 1, field: [payload]}
+    path = tmp_path / "proposal.json"
+    path.write_text(json.dumps(proposal))
+    for validate_only in (True, False):
+        with pytest.raises(ValueError, match="credentials") as caught:
+            dm.apply(Namespace(workspace=tmp_path, proposal=path, packet=None, validate_only=validate_only))
+        assert value not in str(caught.value)
+    with pytest.raises(ValueError, match="credentials"):
+        changes.describe(tmp_path, {}, proposal)
+    with pytest.raises(ValueError, match="credentials"):
+        dm.validate_events({}, proposal)
+    with pytest.raises(ctl.MemoryCtlError, match="credentials"):
+        ctl.validate_proposal(tmp_path, {}, proposal)
+    assert not (tmp_path / dm.LEDGER).exists()
 
 
 def test_injected_skill_and_app_events_do_not_become_human_evidence():

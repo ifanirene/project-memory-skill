@@ -124,7 +124,8 @@ ROBOT = re.compile(r"(?i)(automation|app_tool|subagent|agent_created|scheduled|h
 
 def messages(path, header, digest, clean, *, context=False, single_reply=False):
     """Return filtered messages with the outcome of each message's own turn."""
-    if not header.get("id") or isinstance(header.get("source"), dict) or header.get("sdk"):
+    if (not header.get("id") or isinstance(header.get("source"), dict)
+            or header.get("source") == "exec" or header.get("sdk")):
         return [], {}
     provider = header["provider"]
     native = provider == "claude_code"
@@ -172,6 +173,8 @@ def messages(path, header, digest, clean, *, context=False, single_reply=False):
                    or origin not in (None, "human", "user"))
         elif kind == "session_meta":
             meta = row.get("payload", {})
+            if meta.get("source") == "exec":
+                return [], {}  # A repeated header must not admit a noninteractive run.
             if meta.get("id") != header["id"] or isinstance(meta.get("source"), dict):
                 raise ValueError("Ambiguous session identity")
         elif kind == "event_msg":

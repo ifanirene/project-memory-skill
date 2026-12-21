@@ -72,13 +72,15 @@ def test_remote_claim_requires_exact_target_quote_and_fresh_row(remote):
     assert len(remote.calls) == 3
 
 
-@pytest.mark.parametrize("change", ["launch", "automation", "incomplete", "identity"])
+@pytest.mark.parametrize("change", ["launch", "automation", "exec", "incomplete", "identity"])
 def test_remote_live_turn_must_still_be_eligible(remote, change):
     # Keep the user row intact throughout, even if the session header changes.
     if change == "launch":
         remote.rows[0]["payload"]["cwd"] += "/child"
     elif change == "automation":
         remote.rows[-3] = marker("task_started", "second", "automation_cron_scheduled")
+    elif change == "exec":
+        remote.rows[0]["payload"]["source"] = "exec"
     elif change == "incomplete":
         remote.rows.pop()
     else:
@@ -164,6 +166,17 @@ def test_remote_response_must_match_request(remote, monkeypatch, field, value):
     assert not remote.ok()
 
 
+def test_remote_pointer_uses_bounded_target_and_rejects_sensitive_reply(remote, monkeypatch):
+    assert dm.full_source(remote.source, registry=remote.registry) == "Keep the original units."
+    value = dm.digest(["synthetic", "remote"])[:32]
+    response = {"messages": [{"text": "Token: " + value}]}
+    monkeypatch.setattr(dm.subprocess, "run", lambda *a, **kw:
+                        subprocess.CompletedProcess(a, 0, json.dumps(response), ""))
+    with pytest.raises(ValueError, match="credentials") as caught:
+        dm.read_context(remote.source)
+    assert value not in str(caught.value)
+
+
 def test_remote_pointer_requires_unique_registration_and_evidence_identity(remote):
     remote.item["source_id"] = "another"
     assert not remote.ok()
@@ -191,6 +204,28 @@ def test_cursor_paths_are_private_to_the_reader_when_roots_overlap(remote):
     state["scans"][prefix + path] = [2, 3]
     assert not dm._remote_state(other, state, remote.registry)["scans"]
     assert dm._remote_state(remote.repo, state, remote.registry)["scans"] == {path: [2, 3]}
+
+
+def test_one_host_reuses_legacy_scans_and_attempts_across_registered_projects(remote):
+    root = Path(remote.repo["root"])
+    root.mkdir()
+    remote.registry["remote_repos"].append(dict(remote.repo, name="child", root=str(root / "child")))
+    path = str(remote.path)
+    stamp = remote.path.stat()
+    signature = [stamp.st_size, stamp.st_mtime_ns]
+    state = {"reviews": {}, "events": [], "scans": {path: signature}, "scan_attempts": {path: "earlier"}}
+    prior = dm._remote_state(remote.repo, state, remote.registry)
+    assert prior["scan_attempts"] == {path: "earlier"}
+    records, scans, report = dm.inventory_repo(remote.repo, remote.repo["dialog_roots"], prior, 4)
+    assert report["root_sessions_discovered"] == 1
+    assert not records and not scans
+    key = remote.repo["host"] + ":" + path
+    state["scans"][key] = [1, 2]
+    state["scan_attempts"][key] = "later"
+    current = dm._remote_state(remote.repo, state, remote.registry)
+    assert current["scan_attempts"] == {path: "later"}
+    records, scans, _ = dm.inventory_repo(remote.repo, remote.repo["dialog_roots"], current, 4)
+    assert len(records) == 2 and len(scans) == 1
 
 
 def test_remote_section_is_verified_and_sliced_once(tmp_path, monkeypatch):

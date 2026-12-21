@@ -1,4 +1,5 @@
 """Bounded context retrieval preserves provenance without claiming comprehension."""
+import hashlib
 import json
 from pathlib import Path
 import shlex
@@ -91,6 +92,40 @@ def test_context_recovers_archive_and_rejects_changed_target(tmp_path):
 ])
 def test_common_context_credentials_are_omitted(text):
     assert dm.clean_context(text) == ""
+
+
+@pytest.mark.parametrize("template", [
+    "Token: {}", "TOKEN = {}", "token is {}", '"ToKeN": "{}"',
+    "token = '{}'", "Token:\n{}", "TOKEN IS\n{}",
+])
+def test_bare_token_assignments_hide_the_entire_message(template):
+    value = dm.digest(["synthetic", template])[:24]
+    assert dm.clean_context("Before\n" + template.format(value) + "\nAfter") == ""
+
+
+def test_token_count_prose_is_retained():
+    text = "The token count is 400. Allow up to 600 tokens per response."
+    assert dm.clean_context(text) == text
+
+
+def test_bare_token_hidden_in_direct_and_adjacent_context(tmp_path):
+    path, source = context_session(tmp_path)
+    direct = next(s for s in dm.session_records(path, "repo")
+                  if s["excerpt"].startswith("Check against"))
+    lines = path.read_bytes().splitlines(keepends=True)
+    value = dm.digest(["synthetic", "context"])[:24]
+    for index, assignment in [(direct["line"] - 2, "TOKEN = "), (direct["line"] - 1, "Token is\n")]:
+        row = json.loads(lines[index])
+        row["payload"]["content"][0]["text"] = "Omit this message.\n" + assignment + value
+        lines[index] = json.dumps(row).encode() + b"\n"
+    path.write_bytes(b"".join(lines))
+    # Keep the pointer valid for the modified row so a stale hash cannot explain rejection.
+    direct["sha256"] = hashlib.sha256(lines[direct["line"] - 1]).hexdigest()
+    with pytest.raises(ValueError):
+        dm.read_context(direct)
+    result = dm.read_context(source)
+    assert any(m["is_evidence"] and m["text"].startswith("Choose B") for m in result["messages"])
+    assert value not in json.dumps(result) and "Omit this message." not in json.dumps(result)
 
 
 def test_remote_context_delegates_without_recursive_host(tmp_path, monkeypatch):

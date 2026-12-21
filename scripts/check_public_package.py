@@ -7,12 +7,15 @@ from pathlib import Path
 import re
 import subprocess
 
+from credential_checks import TOKEN_ASSIGNMENT
+
 
 PRIVATE_PATHS = (
     "audits/", "plans/", "project-memory-skill-structure.png",
     "project-memory-skill-structure.excalidraw",
 )
 PATTERNS = {
+    "token assignment": re.compile(TOKEN_ASSIGNMENT.encode(), re.I),
     "personal machine path": re.compile(rb"/(?:Users|Volumes)/[^\s`\"<>]+"),
     "personal email": re.compile(
         rb"[\w.+-]+@(?:gmail\.com|outlook\.com|hotmail\.com|yahoo\.com|stanford\.edu)\b",

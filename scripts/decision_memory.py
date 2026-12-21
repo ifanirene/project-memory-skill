@@ -21,6 +21,7 @@ import subprocess
 import sys
 import uuid
 
+from credential_checks import CREDENTIAL, contains_credential
 from memoryctl import atomic_write_json, atomic_write_text, workspace_lock
 from memoryctl import discover_files
 from session_formats import session_header, messages
@@ -86,7 +87,7 @@ def clean_user(text):
         r"[A-Za-z0-9_+/.=-]{20,}", text
     ):
         return ""  # Do not persist credential-bearing source excerpts.
-    return text
+    return "" if CREDENTIAL.search(text) else text
 
 
 def session_records(path, repo, *, info=None, single_reply=False):
@@ -266,7 +267,7 @@ def _catalog(session_roots):
     entries, health = [], []
     for root in session_roots:
         check = {"root": str(root), "status": "available", "unclassified_sessions": 0,
-                 "unreadable_sessions": 0, "sdk_sessions_excluded": 0}
+                 "unreadable_sessions": 0, "sdk_sessions_excluded": 0, "exec_sessions_excluded": 0}
         health.append(check)
         if not Path(root).is_dir() or Path(root).is_symlink():
             check["status"] = "unavailable"
@@ -274,6 +275,9 @@ def _catalog(session_roots):
         for path in _session_paths([root]):
             try:
                 meta = session_header(path)
+                if meta.get("source") == "exec":
+                    check["exec_sessions_excluded"] += 1
+                    continue
                 if not meta.get("id") or not meta.get("cwd"):
                     check["unclassified_sessions"] += 1
                     continue
@@ -490,10 +494,12 @@ def remote_message_text(source, registry):
     return target["text"]
 
 
-def full_source(source):
+def full_source(source, *, registry=None):
     if source.get("host"):
         if source["kind"] != "document":
-            raise ValueError("Use the registered bounded reader for remote messages")
+            if registry is None:
+                raise ValueError("Use the registered bounded reader for remote messages")
+            return remote_message_text(source, registry)
         command = [source["remote_python"], source["remote_script"],
                    "read-source", "--source-json", json.dumps(_pointer(source))]
         result = subprocess.run(
@@ -505,26 +511,22 @@ def full_source(source):
         text = json.loads(result.stdout)["text"]
         if not isinstance(text, str) or len(text) > SECTION_LIMIT:
             raise ValueError("Remote reader returned an unbounded document")
-        return text
-    path = Path(source["path"])
-    if source["kind"] == "document":
+    elif source["kind"] == "document":
+        path = Path(source["path"])
         data = path.read_bytes()
         if hashlib.sha256(data).hexdigest() != source["sha256"]:
             raise ValueError("Source changed: " + str(path))
-        return data.decode(errors="replace")
-    return _dialogue(source)[1]["text"]
-
-
-CREDENTIAL = re.compile(
-    r"(?i)(?:\b(?:password|passwd|api[_ -]?key|access[_ -]?token|secret)\b"
-    r"[\"']?\s*[:=]\s*\S+|\bBearer\s+\S+|\bsk-[A-Za-z0-9_-]{12,}"
-    r"|-----BEGIN [A-Z ]*PRIVATE KEY-----|\bAKIA[A-Z0-9]{16}\b)")
+        text = data.decode(errors="replace")
+    else:
+        return _dialogue(source)[1]["text"]
+    if CREDENTIAL.search(text):
+        raise ValueError("Possible credentials in note")
+    return text
 
 
 def clean_context(text):
     """Omit injected context and common credential-bearing messages entirely."""
-    text = clean_user(text)
-    return "" if CREDENTIAL.search(text) else text
+    return clean_user(text)
 
 
 def read_context(source, max_chars=6000, *, include_unfinished=False):
@@ -543,7 +545,10 @@ def read_context(source, max_chars=6000, *, include_unfinished=False):
         )
         if result.returncode:
             raise ValueError("Remote context unavailable: " + source["path"])
-        return json.loads(result.stdout)
+        context = json.loads(result.stdout)
+        if contains_credential(context):
+            raise ValueError("Possible credentials in remote context")
+        return context
     path, target, rows = _dialogue(source, context=True, include_unfinished=include_unfinished)
     target_only = source.get("single_reply") or source.get("evidence_scope")
     items = [m for m in rows if m["text"] and (not target_only or m is target)]
@@ -574,8 +579,6 @@ def review_text(source, state=None):
     text = full_source(source)
     if source["kind"] != "document":
         return text
-    if CREDENTIAL.search(text):
-        raise ValueError("Possible credentials in note")
     section = source.get("section")
     if source.get("host"):
         # The remote read-source already verified the full file and sliced it once.
@@ -714,6 +717,8 @@ def _ledger_text(source, registry):
 
 
 def validate_events(packet, proposal, state=None, *, registry=None):
+    if contains_credential(proposal):
+        raise ValueError("Possible credentials in proposal")
     if packet.get("schema_version") != SCHEMA or proposal.get("schema_version") != SCHEMA:
         raise ValueError("Unsupported decision schema")
     sources = {s["source_id"]: s for s in packet["sources"]}
@@ -785,6 +790,8 @@ def validate_events(packet, proposal, state=None, *, registry=None):
 
 
 def validate_principles(state, principles, *, registry=None):
+    if contains_credential(principles):
+        raise ValueError("Possible credentials in proposed principles")
     events = {event["id"]: event for event in state["events"]}
     if len({p["id"] for p in principles}) != len(principles):
         raise ValueError("Duplicate principle ID")
@@ -1013,8 +1020,10 @@ def collect(args):
                     input=json.dumps(_remote_state(repo, state, config)),
                 )
                 if result.returncode:
-                    raise ValueError("SSH export failed: " + result.stderr[-300:])
+                    raise ValueError("Remote export failed")
                 data = json.loads(result.stdout)
+                if contains_credential(data):
+                    raise ValueError("Possible credentials in remote export")
                 records, remote_scans, report = data["records"], data["scans"], data["coverage"]
                 if data.get("turn_protocol") != 2:
                     report.update(status="partial", reason="Legacy exporter cannot verify turn completion")
@@ -1131,6 +1140,8 @@ def apply(args):
     if not w.is_dir():
         raise ValueError("Missing memory workspace")
     proposal = read(args.proposal)
+    if contains_credential(proposal):
+        raise ValueError("Possible credentials in proposal")
     with workspace_lock(w):
         state = ledger(w)
         registry = read(w / "config/repos.json")
