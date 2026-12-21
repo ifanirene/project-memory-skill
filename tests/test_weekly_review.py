@@ -48,6 +48,22 @@ def test_case_only_bilingual_weak_match_changed_source_and_withdrawal(tmp_path):
     assert "No sufficiently" in pl.task_context(w, [], "answer the reviewer")
 
 
+def test_ascii_terms_next_to_han_keep_word_boundaries_phrases_and_ties(tmp_path):
+    w, doc = fresh_workspace(tmp_path)
+    collect_note(w, doc, "Check the reported rate.", "e1")
+    case = dict(example(), id="review-rate",
+                match=[["FDR", "false discovery rate"], ["review", "核对"]])
+    submit(w, [case])
+    for query in ("请核对FDR结果", "请核对false discovery rate结果",
+                  "已reviewed这组fdr结果", "Reviewing false discovery rates"):
+        assert "review-rate" in pl.task_context(w, [], query), query
+    for query in ("核对XFDR", "核对FDRvalue", "核对2FDR", "核对FDR2",
+                  "核对_FDR", "核对FDR_raw", "核对false positive rate", "只看FDR结果"):
+        assert "No sufficiently" in pl.task_context(w, [], query), query
+    submit(w, [dict(case, id="another-rate")], run="tie")
+    assert "No sufficiently" in pl.task_context(w, [], "请核对FDR结果")
+
+
 def test_project_isolation_and_ambiguous_results(tmp_path, monkeypatch):
     w, doc = fresh_workspace(tmp_path)
     collect_note(w, doc, "Answer a concern.", "e1")

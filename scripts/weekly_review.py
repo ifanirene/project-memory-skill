@@ -246,7 +246,8 @@ def lookup(w, state, question, project=None):
     def found(term):
         term = term.strip().casefold()
         if term.isascii():
-            return re.search(r"(?<!\w)" + re.escape(term) + r"(?:s|es|ing|ed)?(?!\w)", query)
+            # Han text can touch an acronym directly. Keep ASCII identifiers intact.
+            return re.search(r"(?<!\w)" + re.escape(term) + r"(?:s|es|ing|ed)?(?!\w)", query, re.ASCII)
         return term in query
 
     for key, (case, frozen, run) in cases.items():

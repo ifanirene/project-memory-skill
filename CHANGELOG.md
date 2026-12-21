@@ -2,6 +2,7 @@
 
 ## 0.4.0 — 2026-12-20
 
+- Match English terms next to Chinese text in case lookup while keeping letters, digits and underscores within identifiers.
 - Limit a parent project to its own launch directories with `exact_cwd`. Select specific pending decisions with repeatable `collect --source-id` while preserving coverage of unreviewed turns.
 - Verify remote decisions against the original completed user turn. Keep remote scan progress separate by host and read long notes one section at a time. Upgrade the exporter and collector together.
 - Exclude Codex `exec` sessions from personal evidence, including context reads and explicit replies. Report exclusions separately from unreadable sessions.
